@@ -1,8 +1,8 @@
 blank_issues_enabled: false
 contact_links:
   - name: 🔒 セキュリティ脆弱性の報告 (Security Advisory)
-    url: https://github.com/bukatsu-os/bukatsu-os/security/advisories/new
+    url: https://github.com/nirshiyzaowa/BukatsuOS/security/advisories/new
     about: 個人情報漏洩・RBAC/DLP/Gatekeeper バイパス等の脆弱性は公開 Issue ではなく非公開の Security Advisory から報告してください。
   - name: 💬 質問・導入相談・アイデア共有 (GitHub Discussions)
-    url: https://github.com/bukatsu-os/bukatsu-os/discussions
+    url: https://github.com/nirshiyzaowa/BukatsuOS/discussions
     about: 学校での導入相談、運用ノウハウ、ゆるい機能相談などは Discussions をご利用ください。

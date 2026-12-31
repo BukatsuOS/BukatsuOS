@@ -28,7 +28,7 @@ BukatsuOS へのコントリビューションを心から歓迎します！
 ### 手順
 
 ```bash
-# 1. リポジトリをフォークしてクローン
+# 1. https://github.com/nirshiyzaowa/BukatsuOS をフォークして、自分のフォーク先をクローン
 git clone https://github.com/<your-username>/BukatsuOS.git
 cd BukatsuOS
 

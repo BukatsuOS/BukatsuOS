@@ -10,7 +10,7 @@ BukatsuOS は学校のパソコン部・コンピュータ部で **部員の個�
 
 ### 報告手順
 
-1. GitHub リポジトリの **Security** タブから **[Report a vulnerability (Private Vulnerability Reporting)](../../security/advisories/new)** を利用して非公開で報告してください。
+1. GitHub リポジトリの **Security** タブから **[Report a vulnerability (Private Vulnerability Reporting)](https://github.com/nirshiyzaowa/BukatsuOS/security/advisories/new)** を利用して非公開で報告してください。
 2. 可能な範囲で以下の情報を含めてください：
    - 影響を受けるコンポーネント（例: `src/gatekeeper/dlp.ts`, `src/gatekeeper/crypto.ts`, RBAC ミドルウェア等）
    - 再現手順・最小限の PoC（実在の個人情報は含めずダミーデータを使用してください）

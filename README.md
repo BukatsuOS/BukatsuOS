@@ -5,7 +5,7 @@
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 [![Cloudflare Workers Free](https://img.shields.io/badge/Cloudflare-Workers_Free_(No_CC)-F38020.svg?logo=cloudflare&logoColor=white)](#アーキテクチャ--技術スタック)
 [![Node.js 22](https://img.shields.io/badge/Node.js-22+-339933.svg?logo=node.js&logoColor=white)](#クイックスタート-quickstart)
-[![CI](https://img.shields.io/badge/CI-GitHub_Actions-2088FF.svg?logo=github-actions&logoColor=white)](.github/workflows/ci.yml)
+[![CI](https://github.com/nirshiyzaowa/BukatsuOS/actions/workflows/ci.yml/badge.svg)](https://github.com/nirshiyzaowa/BukatsuOS/actions/workflows/ci.yml)
 
 > **English Summary**: BukatsuOS is a free, single-tenant, fork-and-self-deploy open-source AI workspace, GitHub-backed development progress tracker, and categorized member-directory manager built for school computer clubs. Inspired by Cloudflare OS, it runs out of the box on **Cloudflare Workers Free + D1 + KV + Workers AI** (no credit card required — zero mandatory Dynamic Workers, Durable Objects, Vectorize, or R2), combining Hono + Svelte 5 + Drizzle ORM with a **4-layer AI PII leak prevention Gatekeeper** and a **Hybrid Extension Architecture**.
 
@@ -85,6 +85,8 @@ BukatsuOS はセキュリティのため **未認証の Web セットアップ�
 - **Cloudflare アカウント**（無料プラン、クレジットカード登録不要）
 
 ### 1. フォーク & インストール
+
+[`nirshiyzaowa/BukatsuOS`](https://github.com/nirshiyzaowa/BukatsuOS) をご自身の部活・学校アカウントへ **Fork** したうえで、フォーク先リポジトリをクローンします：
 
 ```bash
 git clone https://github.com/<your-club>/BukatsuOS.git
