@@ -1,0 +1,41 @@
+{
+  "name": "bukatsu-os",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Free, Cloudflare-OS-inspired AI workspace, GitHub progress tracker, and categorized personal-info manager for school computer clubs.",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "dev": "wrangler dev",
+    "dev:web": "vite",
+    "build": "npm run build:web && npm run build:worker",
+    "build:web": "vite build",
+    "build:worker": "wrangler deploy --dry-run --outdir dist/worker",
+    "typecheck": "tsc --noEmit && svelte-check --tsconfig ./tsconfig.web.json",
+    "lint": "oxlint src web/src scripts extensions tests",
+    "test": "vitest run",
+    "setup": "tsx scripts/setup.ts",
+    "db:generate": "drizzle-kit generate",
+    "cf-typegen": "wrangler types"
+  },
+  "dependencies": {
+    "drizzle-orm": "^0.44.0",
+    "hono": "^4.10.0",
+    "zod": "^4.5.0"
+  },
+  "devDependencies": {
+    "@sveltejs/vite-plugin-svelte": "^5.0.0",
+    "@types/node": "^22.0.0",
+    "drizzle-kit": "^0.31.0",
+    "oxlint": "^1.0.0",
+    "svelte": "^5.25.0",
+    "svelte-check": "^4.1.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.8.0",
+    "vite": "^6.2.0",
+    "vitest": "^3.1.0",
+    "wrangler": "^4.10.0"
+  }
+}

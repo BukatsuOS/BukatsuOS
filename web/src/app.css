@@ -1,0 +1,62 @@
+:root,
+:root[data-theme="dark"] {
+  --bg: #0b0d12;
+  --bg-elevated: #12161f;
+  --bg-hover: #1a202e;
+  --border: #232a3b;
+  --text: #eef1f7;
+  --text-muted: #909bb0;
+  --accent: #f48120;
+  --accent-soft: rgba(244, 129, 32, 0.14);
+  --ok: #22c55e;
+  --warn: #f59e0b;
+  --danger: #ef4444;
+  --radius: 12px;
+  color-scheme: dark;
+}
+
+:root[data-theme="light"] {
+  --bg: #f6f8fb;
+  --bg-elevated: #ffffff;
+  --bg-hover: #eef2f7;
+  --border: #dce2ec;
+  --text: #111827;
+  --text-muted: #5b667a;
+  --accent: #e06b0a;
+  --accent-soft: rgba(224, 107, 10, 0.12);
+  --ok: #15803d;
+  --warn: #b45309;
+  --danger: #dc2626;
+  --radius: 12px;
+  color-scheme: light;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  margin: 0;
+  padding: 0;
+  min-height: 100vh;
+  background: var(--bg);
+  color: var(--text);
+  font-family:
+    system-ui,
+    -apple-system,
+    "Segoe UI",
+    "Hiragino Sans",
+    "Noto Sans JP",
+    sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+button,
+input,
+textarea,
+select {
+  font: inherit;
+  color: inherit;
+}
