@@ -165,16 +165,34 @@ export function createMockKv(): {
   return { kv, store };
 }
 
-export function createTestEnv(): {
+export function createTestEnv(options?: {
+  aiRun?: (
+    model: string,
+    input: Record<string, unknown>,
+  ) => Promise<Record<string, unknown>>;
+}): {
   env: AppEnv;
   sqlite: DatabaseSync;
   kvStore: Map<string, { value: string; expiresAt: number | null }>;
 } {
   const { d1, sqlite } = createMockD1();
   const { kv, store } = createMockKv();
+  const ai = options?.aiRun
+    ? { run: options.aiRun }
+    : {
+        async run(_model: string, input: Record<string, unknown>) {
+          const msgs = (input.messages as Array<{ content: string }>) ?? [];
+          const last = msgs[msgs.length - 1]?.content ?? "";
+          return {
+            response: `AI応答: ${last.slice(0, 80)}`,
+            usage: { total_tokens: 42 },
+          };
+        },
+      };
   const env = {
     DB: d1,
     KV: kv,
+    AI: ai,
     APP_ENV: "development",
     PII_MASTER_KEY: generateMasterKeyBase64(),
     SESSION_SECRET: generateMasterKeyBase64(),
