@@ -1,0 +1,21 @@
+# Default owners for everything in the repository.
+# Forking schools / clubs should replace these placeholders with their own
+# GitHub usernames or teams (e.g., @your-club/maintainers, @advisor-handle).
+
+* @bukatsu-os/maintainers
+
+# Security-critical Gatekeeper, DLP, encryption, and RBAC paths
+/src/gatekeeper/ @bukatsu-os/security-reviewers @bukatsu-os/maintainers
+/SECURITY.md @bukatsu-os/security-reviewers @bukatsu-os/maintainers
+
+# Database schema and migrations
+/src/db/ @bukatsu-os/maintainers
+/drizzle/ @bukatsu-os/maintainers
+
+# Hybrid extension interfaces and community plugins
+/src/extensions/ @bukatsu-os/maintainers
+/extensions/ @bukatsu-os/maintainers
+
+# Architecture & community governance docs
+/docs/ @bukatsu-os/maintainers
+/.github/ @bukatsu-os/maintainers

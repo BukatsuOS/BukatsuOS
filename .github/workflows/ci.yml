@@ -1,0 +1,104 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Typecheck, Lint, Test, Build & Bundle Size
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install --no-audit --no-fund
+          fi
+
+      - name: Generate Cloudflare Worker types
+        run: npm run cf-typegen
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Unit tests
+        run: npm run test
+
+      - name: Build client and Worker bundle
+        run: npm run build
+
+      - name: Check Cloudflare Workers Free bundle size (< 3 MiB gzipped)
+        run: |
+          set -euo pipefail
+          WORKER_DIR="dist/worker"
+          MAX_GZIP_BYTES=$((3 * 1024 * 1024))
+          WARN_GZIP_BYTES=$((2 * 1024 * 1024))
+
+          if [ ! -d "$WORKER_DIR" ]; then
+            echo "::error::Expected Worker build output directory '$WORKER_DIR' not found."
+            exit 1
+          fi
+
+          RAW_BYTES=0
+          GZIP_BYTES=0
+
+          while IFS= read -r -d '' file; do
+            file_raw=$(wc -c < "$file")
+            file_gzip=$(gzip -c "$file" | wc -c)
+            RAW_BYTES=$((RAW_BYTES + file_raw))
+            GZIP_BYTES=$((GZIP_BYTES + file_gzip))
+            echo "  - $file: raw=${file_raw}B, gzip=${file_gzip}B"
+          done < <(find "$WORKER_DIR" -type f \( -name '*.js' -o -name '*.mjs' -o -name '*.wasm' \) -print0 | sort -z)
+
+          if [ "$RAW_BYTES" -eq 0 ]; then
+            echo "::error::No compiled Worker bundle files (*.js, *.mjs, *.wasm) found in '$WORKER_DIR'."
+            exit 1
+          fi
+
+          RAW_KB=$(awk "BEGIN { printf \"%.1f\", $RAW_BYTES / 1024 }")
+          GZIP_KB=$(awk "BEGIN { printf \"%.1f\", $GZIP_BYTES / 1024 }")
+          LIMIT_KB=$(awk "BEGIN { printf \"%.1f\", $MAX_GZIP_BYTES / 1024 }")
+
+          echo "Worker bundle total: raw=${RAW_KB} KiB, gzip=${GZIP_KB} KiB (Workers Free limit: ${LIMIT_KB} KiB)"
+
+          {
+            echo "### Cloudflare Workers Free Bundle Size"
+            echo ""
+            echo "| Metric | Size | Limit |"
+            echo "| :--- | ---: | ---: |"
+            echo "| Raw Worker bundle | ${RAW_KB} KiB | — |"
+            echo "| Gzipped Worker bundle | ${GZIP_KB} KiB | ${LIMIT_KB} KiB (3 MiB) |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          if [ "$GZIP_BYTES" -gt "$MAX_GZIP_BYTES" ]; then
+            echo "::error::Gzipped Worker bundle (${GZIP_KB} KiB) exceeds Cloudflare Workers Free 3 MiB limit!"
+            exit 1
+          elif [ "$GZIP_BYTES" -gt "$WARN_GZIP_BYTES" ]; then
+            echo "::warning::Gzipped Worker bundle (${GZIP_KB} KiB) exceeds 2 MiB warning threshold."
+          fi

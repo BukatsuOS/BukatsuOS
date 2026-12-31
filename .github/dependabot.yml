@@ -1,0 +1,54 @@
+version: 2
+updates:
+  # npm dependencies (root Hono Worker + Svelte 5 frontend)
+  - package-ecosystem: "npm"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "09:00"
+      timezone: "Asia/Tokyo"
+    open-pull-requests-limit: 5
+    labels:
+      - "dependencies"
+      - "chore"
+    commit-message:
+      prefix: "chore(deps)"
+    groups:
+      cloudflare-and-hono:
+        patterns:
+          - "wrangler"
+          - "@cloudflare/*"
+          - "hono"
+          - "@hono/*"
+      svelte-and-vite:
+        patterns:
+          - "svelte"
+          - "@sveltejs/*"
+          - "vite"
+          - "@vitejs/*"
+      drizzle:
+        patterns:
+          - "drizzle-orm"
+          - "drizzle-kit"
+      testing-and-types:
+        patterns:
+          - "vitest"
+          - "@vitest/*"
+          - "typescript"
+          - "@types/*"
+
+  # GitHub Actions workflows
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "monthly"
+      day: "monday"
+      time: "09:00"
+      timezone: "Asia/Tokyo"
+    open-pull-requests-limit: 3
+    labels:
+      - "dependencies"
+      - "ci"
+    commit-message:
+      prefix: "ci(deps)"

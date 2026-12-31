@@ -1,0 +1,68 @@
+name: 🔌 拡張機能提案 (Extension Proposal)
+description: AI / Auth / Storage / Search / Notification / External MCP アダプタの新規追加を提案します
+title: "[Extension]: "
+labels: ["extension", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        BukatsuOS のハイブリッド拡張システム向けアダプタ提案ありがとうございます！
+        コアの無料デフォルト構成（Workers Free + D1 + KV + Workers AI）を肥大化させず、`extensions/` プラグインまたはトグル可能な組み込み拡張として安全に追加できる設計を検討します。
+
+  - type: dropdown
+    id: adapter_type
+    attributes:
+      label: 対象アダプタインターフェース (Adapter Interface)
+      options:
+        - AIProviderAdapter (AI プロバイダ)
+        - AuthProviderAdapter (認証 / OAuth / SSO)
+        - StorageAdapter (ファイル・画像ストレージ)
+        - SearchAdapter (検索 / ベクトル検索)
+        - "NotificationAdapter (通知: Discord / Slack / LINE 等)"
+        - ExternalMcpAdapter (外部 MCP ツール連携)
+        - 新しいインターフェースの提案
+    validations:
+      required: true
+
+  - type: input
+    id: target_service
+    attributes:
+      label: 連携先サービス・技術 (Target Service / Technology)
+      placeholder: "例: Discord Webhook / Google OAuth / Cloudflare R2 / Supabase pgvector"
+    validations:
+      required: true
+
+  - type: textarea
+    id: motivation
+    attributes:
+      label: ユースケースとメリット (Motivation)
+      description: どのような学校・部活にとって役立つ拡張か教えてください。
+    validations:
+      required: true
+
+  - type: dropdown
+    id: cost_model
+    attributes:
+      label: 利用コスト・クレジットカード要否 (Cost / Billing Requirement)
+      options:
+        - 無料枠あり・クレジットカード不要で利用可能
+        - "無料枠あり（ただしクレジットカード登録が必要: 例 R2 等）"
+        - "有料プランまたは学校契約が必要（例: Google Workspace / 有料 API）"
+    validations:
+      required: true
+
+  - type: textarea
+    id: data_privacy
+    attributes:
+      label: データ送信・プライバシー・セキュリティ面の確認
+      description: |
+        外部サービスへ送信されるデータの種類と、学習利用ポリシー（AI プロバイダの場合は `no_training` / `may_train` 区分）、
+        および PII が外部へ流出しない設計（Gatekeeper / DLP 経由）について記載してください。
+    validations:
+      required: true
+
+  - type: textarea
+    id: bundle_and_runtime
+    attributes:
+      label: Workers ランタイム互換性・バンドルサイズへの影響（任意）
+      description: Node.js 専用依存を使わず Web 標準 API (`fetch`, `crypto.subtle`) で動作するか、追加パッケージサイズの見込み等を記入してください。

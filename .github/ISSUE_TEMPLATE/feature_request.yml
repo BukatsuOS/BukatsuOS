@@ -1,0 +1,53 @@
+name: ✨ 機能提案 (Feature Request)
+description: BukatsuOS のコア機能や UI、学校運用向けツールの改善を提案します
+title: "[Feature]: "
+labels: ["enhancement", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        機能提案ありがとうございます！
+        新しい AI プロバイダ・認証・ストレージ・通知・外部 MCP などの連携追加については、**🔌 拡張機能提案 (Extension Proposal)** テンプレートのご利用をおすすめします。
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: 解決したい課題・部活現場のニーズ (Problem / Use Case)
+      description: どのような部活運用・開発シーンで困っているか、または便利になるかを教えてください。
+      placeholder: "例: 年度末の学年繰り上げ時に、3年生を一括で Alumni ロールへ移行したい"
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 提案する解決策 (Proposed Solution)
+      description: 具体的な UI・CLI・API・設定項目のイメージがあれば記入してください。
+    validations:
+      required: true
+
+  - type: dropdown
+    id: tier_impact
+    attributes:
+      label: Cloudflare 無料枠（クレカ不要）への影響
+      description: BukatsuOS コア機能はデフォルトで Cloudflare Workers Free + D1 + KV + Workers AI のみで完結する設計を維持します。
+      options:
+        - 無料枠デフォルト内で実現できる（Workers Free + D1 + KV + Workers AI）
+        - 有料機能や外部サービスが必要（オプション拡張として提案）
+        - わからない（議論したい）
+    validations:
+      required: true
+
+  - type: textarea
+    id: security_impact
+    attributes:
+      label: 個人情報 (PII) / Gatekeeper / 権限への配慮（任意）
+      description: PII テーブルへのアクセス、RBAC ロール制限、AI ツール権限（書き込み承認等）に影響がある場合は記入してください。
+
+  - type: checkboxes
+    id: contribute
+    attributes:
+      label: コントリビューション意欲（任意）
+      options:
+        - label: 方針が決まれば自分で PR を実装してみたい（初めてでも大歓迎です！）
+          required: false

@@ -1,0 +1,88 @@
+name: 🐛 バグ報告 (Bug Report)
+description: 動作不良やエラー、意図しない挙動を報告します（セキュリティ脆弱性は公開 Issue に書かないでください）
+title: "[Bug]: "
+labels: ["bug", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        バグ報告ありがとうございます！
+        ⚠️ **重要**: セキュリティ脆弱性や個人情報（PII）漏洩につながるバグは、公開 Issue ではなく **Security タブ → Report a vulnerability** から非公開で報告してください。
+        また、スクリーンショットやログに **実在の生徒・顧問の個人情報や API キー / シークレット** が含まれていないことを必ず確認してください。
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: 現象の概要 (What happened?)
+      description: 何が起きたかを簡潔に教えてください。
+      placeholder: "例: ナレッジ検索で日本語の記号を含むクエリを送ると 500 エラーになる"
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: 再現手順 (Steps to reproduce)
+      description: 問題を再現するための手順を箇条書きで記入してください。
+      placeholder: |
+        1. `npm run dev` でローカル起動する
+        2. Knowledge 画面で `...` を入力して検索する
+        3. コンソールにエラーが表示される
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期待される動作 (Expected behavior)
+      description: 本来どう動いてほしかったかを記入してください。
+    validations:
+      required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: 関連領域 (Component)
+      options:
+        - AI Workspace / Gatekeeper / DLP
+        - Auth / RBAC / Directory (PII)
+        - GitHub Progress Sync
+        - Knowledge / Outputs
+        - Extensions / Adapter
+        - Setup CLI / bukatsu.config.ts
+        - UI (Svelte 5)
+        - Docs / CI
+        - その他 (Other)
+    validations:
+      required: true
+
+  - type: textarea
+    id: environment
+    attributes:
+      label: 実行環境 (Environment)
+      description: ローカル開発環境やデプロイ先の情報を教えてください。
+      value: |
+        - OS: (例: Windows 11 / macOS / Ubuntu)
+        - Node.js: (例: v22.x)
+        - 実行環境: (例: ローカル wrangler dev / Cloudflare Workers Free)
+        - ブラウザ: (例: Chrome / Edge / Firefox)
+        - コミット / バージョン: (例: main / v0.1.0)
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: エラーログ・スクリーンショット (Logs / Screenshots)
+      description: 個人情報・API キー・マスター鍵・`.dev.vars` の内容が含まれていないことを確認のうえ貼り付けてください。
+      render: shell
+
+  - type: checkboxes
+    id: safety
+    attributes:
+      label: プライバシー・セキュリティ確認 (Safety Checklist)
+      options:
+        - label: 投稿内容・ログ・画像に実在の個人情報（本名・連絡先・学籍番号等）やシークレットが含まれていないことを確認しました。
+          required: true
+        - label: セキュリティ脆弱性や PII 漏洩の報告ではないことを確認しました（該当する場合は Security Advisory を使用します）。
+          required: true
