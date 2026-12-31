@@ -5,6 +5,8 @@ import { r2StorageExtension } from "../extensions/storage-r2.js";
 import { supabaseSearchExtension } from "../extensions/search-supabase.js";
 import { githubOAuthExtension } from "../extensions/auth-oauth.js";
 import { discordNotificationExtension } from "../extensions/notify-discord.js";
+import { createTestEnv } from "./helpers/mock-cf.js";
+import { hashPassword } from "../src/auth/password.js";
 
 describe("Core Hono API routes", () => {
   it("GET /api/health returns club metadata and 4-layer Gatekeeper info", async () => {
@@ -24,19 +26,74 @@ describe("Core Hono API routes", () => {
   });
 
   it("exposes NO unauthenticated /api/setup endpoint", async () => {
-    const res = await app.request("/api/setup", { method: "POST" });
+    const res = await app.request("/api/setup", {
+      method: "POST",
+      headers: { "X-Requested-With": "BukatsuOS" },
+    });
     expect(res.status).toBe(404);
   });
 
-  it("POST /api/gatekeeper/preflight blocks PII and may_train internal requests", async () => {
-    const dlpBlocked = await app.request("/api/gatekeeper/preflight", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        prompt: "緊急連絡先は 090-1111-2222 です",
-        contextSensitivity: "internal_club",
+  it("POST /api/gatekeeper/preflight requires authentication and blocks PII when authenticated", async () => {
+    const { env, sqlite } = createTestEnv();
+
+    // Unauthenticated call must be rejected with 401
+    const unauth = await app.fetch(
+      new Request("https://bukatsu.example.test/api/gatekeeper/preflight", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Requested-With": "BukatsuOS",
+        },
+        body: JSON.stringify({
+          prompt: "文化祭の展示チェックリストを作って",
+          contextSensitivity: "internal_club",
+        }),
       }),
-    });
+      env,
+    );
+    expect(unauth.status).toBe(401);
+
+    // Log in as seeded user
+    const pwHash = await hashPassword("MemberPass12345!");
+    sqlite
+      .prepare(
+        `INSERT INTO users (id, login_id, password_hash, handle, role, status)
+         VALUES (?, ?, ?, ?, 'member', 'active')`,
+      )
+      .run("u-1", "member1", pwHash, "テスト部員");
+
+    const loginRes = await app.fetch(
+      new Request("https://bukatsu.example.test/api/auth/login", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Requested-With": "BukatsuOS",
+        },
+        body: JSON.stringify({
+          loginId: "member1",
+          password: "MemberPass12345!",
+        }),
+      }),
+      env,
+    );
+    expect(loginRes.status).toBe(200);
+    const cookie = (loginRes.headers.get("Set-Cookie") ?? "").split(";")[0]!;
+
+    const dlpBlocked = await app.fetch(
+      new Request("https://bukatsu.example.test/api/gatekeeper/preflight", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Requested-With": "BukatsuOS",
+          Cookie: cookie,
+        },
+        body: JSON.stringify({
+          prompt: "緊急連絡先は 090-1111-2222 です",
+          contextSensitivity: "internal_club",
+        }),
+      }),
+      env,
+    );
     expect(dlpBlocked.status).toBe(422);
     const dlpJson = (await dlpBlocked.json()) as {
       allowed: boolean;
@@ -45,14 +102,21 @@ describe("Core Hono API routes", () => {
     expect(dlpJson.allowed).toBe(false);
     expect(dlpJson.dlp.blocked).toBe(true);
 
-    const cleanAllowed = await app.request("/api/gatekeeper/preflight", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        prompt: "文化祭の展示チェックリストを作って",
-        contextSensitivity: "internal_club",
+    const cleanAllowed = await app.fetch(
+      new Request("https://bukatsu.example.test/api/gatekeeper/preflight", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Requested-With": "BukatsuOS",
+          Cookie: cookie,
+        },
+        body: JSON.stringify({
+          prompt: "文化祭の展示チェックリストを作って",
+          contextSensitivity: "internal_club",
+        }),
       }),
-    });
+      env,
+    );
     expect(cleanAllowed.status).toBe(200);
     const okJson = (await cleanAllowed.json()) as { allowed: boolean };
     expect(okJson.allowed).toBe(true);
