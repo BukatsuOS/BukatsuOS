@@ -5,7 +5,11 @@ import type {
   PiiSensitivity,
 } from "../../../src/config/types.js";
 import type {
+  AddWorkspaceMemberRequest,
+  AiQuotaResponse,
   ApiErrorResponse,
+  ApprovalActionRequest,
+  ApproveActionResponse,
   AuditLogEntry,
   AuthUser,
   CategoryGrantView,
@@ -13,33 +17,73 @@ import type {
   CreateGrantResponse,
   CreateInviteRequest,
   CreateInviteResponse,
+  CreateKnowledgeRequest,
+  CreateOutputRequest,
+  CreateWorkspaceRequest,
   DirectoryCategoryView,
+  GatekeeperApprovalItem,
+  GatekeeperApprovalStatus,
+  GatekeeperApprovalToolName,
   GatekeeperPreflightRequest,
   GatekeeperPreflightResponse,
+  GetKnowledgeResponse,
+  GetOutputResponse,
   InvitePreviewResponse,
   InviteSummary,
+  KnowledgeDocDetail,
+  KnowledgeDocSummary,
+  KnowledgeStatus,
+  ListApprovalsResponse,
   ListAuditLogsResponse,
+  ListByokKeysResponse,
   ListCategoriesResponse,
   ListGrantsResponse,
   ListInvitesResponse,
+  ListKnowledgeResponse,
   ListMembersResponse,
+  ListOutputsResponse,
+  ListWorkspacesResponse,
   LoginRequest,
   LoginResponse,
   MemberCategoryData,
   MemberDetailResponse,
   MemberPiiFieldItem,
   MeResponse,
+  OutputItem,
+  OutputType,
+  OutputVisibility,
+  ProposeKnowledgeDraftPayload,
+  ProposeOutputPayload,
   PublicMemberProfile,
   RegisterRequest,
   RegisterResponse,
+  RejectActionResponse,
+  SendWorkspaceMessageRequest,
+  SendWorkspaceMessageResponse,
+  UpdateKnowledgeRequest,
+  UpdateOutputRequest,
+  UpdateWorkspaceRequest,
+  UpsertByokKeyRequest,
+  UpsertByokKeyResponse,
   UpsertMemberPiiRequest,
   UpsertMemberPiiResponse,
+  UserByokKeySummary,
   UserPermissions,
+  WorkspaceDetailResponse,
+  WorkspaceMemberItem,
+  WorkspaceMemberRole,
+  WorkspaceMessageItem,
+  WorkspaceScope,
+  WorkspaceSummary,
 } from "../../../src/types/api.js";
 
 export type {
+  AddWorkspaceMemberRequest,
   AiDataPolicy,
+  AiQuotaResponse,
   ApiErrorResponse,
+  ApprovalActionRequest,
+  ApproveActionResponse,
   AuditLogEntry,
   AuthUser,
   CategoryGrantView,
@@ -49,29 +93,65 @@ export type {
   CreateGrantResponse,
   CreateInviteRequest,
   CreateInviteResponse,
+  CreateKnowledgeRequest,
+  CreateOutputRequest,
+  CreateWorkspaceRequest,
   DirectoryCategoryView,
+  GatekeeperApprovalItem,
+  GatekeeperApprovalStatus,
+  GatekeeperApprovalToolName,
   GatekeeperPreflightRequest,
   GatekeeperPreflightResponse,
+  GetKnowledgeResponse,
+  GetOutputResponse,
   InvitePreviewResponse,
   InviteSummary,
+  KnowledgeDocDetail,
+  KnowledgeDocSummary,
+  KnowledgeStatus,
+  ListApprovalsResponse,
   ListAuditLogsResponse,
+  ListByokKeysResponse,
   ListCategoriesResponse,
   ListGrantsResponse,
   ListInvitesResponse,
+  ListKnowledgeResponse,
   ListMembersResponse,
+  ListOutputsResponse,
+  ListWorkspacesResponse,
   LoginRequest,
   LoginResponse,
   MemberCategoryData,
   MemberDetailResponse,
   MemberPiiFieldItem,
   MeResponse,
+  OutputItem,
+  OutputType,
+  OutputVisibility,
   PiiSensitivity,
+  ProposeKnowledgeDraftPayload,
+  ProposeOutputPayload,
   PublicMemberProfile,
   RegisterRequest,
   RegisterResponse,
+  RejectActionResponse,
+  SendWorkspaceMessageRequest,
+  SendWorkspaceMessageResponse,
+  UpdateKnowledgeRequest,
+  UpdateOutputRequest,
+  UpdateWorkspaceRequest,
+  UpsertByokKeyRequest,
+  UpsertByokKeyResponse,
   UpsertMemberPiiRequest,
   UpsertMemberPiiResponse,
+  UserByokKeySummary,
   UserPermissions,
+  WorkspaceDetailResponse,
+  WorkspaceMemberItem,
+  WorkspaceMemberRole,
+  WorkspaceMessageItem,
+  WorkspaceScope,
+  WorkspaceSummary,
 };
 
 export interface HealthPayload {
@@ -96,17 +176,40 @@ export interface HealthPayload {
   };
 }
 
+export interface AiProviderMeta {
+  id: string;
+  label: string;
+  kind: "workers-ai" | "openai-compat" | "gemini" | "groq";
+  model: string;
+  dataPolicy: AiDataPolicy;
+  enabled: boolean;
+}
+
+export interface ListAiProvidersResponse {
+  defaultProviderId: string;
+  allowPersonalByok: boolean;
+  providers: AiProviderMeta[];
+}
+
 export class ApiError extends Error {
   readonly status: number;
   readonly code: string;
   readonly issues?: string[];
+  readonly payload?: Record<string, unknown>;
 
-  constructor(message: string, status: number, code: string, issues?: string[]) {
+  constructor(
+    message: string,
+    status: number,
+    code: string,
+    issues?: string[],
+    payload?: Record<string, unknown>,
+  ) {
     super(message);
     this.name = "ApiError";
     this.status = status;
     this.code = code;
     this.issues = issues;
+    this.payload = payload;
   }
 }
 
@@ -118,15 +221,26 @@ const ERROR_CODE_MESSAGES: Record<string, string> = {
   FORBIDDEN: "この操作を行う権限がありません。",
   INVALID_CREDENTIALS: "ログインIDまたはパスワードが正しくありません。",
   ACCOUNT_INACTIVE: "このアカウントは現在利用停止または無効です。",
-  RATE_LIMITED: "リクエスト回数が上限に達しました。しばらく待ってから再試行してください。",
-  CSRF_FAILED: "セキュリティ検証（CSRF）に失敗しました。ページを再読み込みしてください。",
+  RATE_LIMITED:
+    "リクエスト回数が上限に達しました。しばらく待ってから再試行してください。",
+  QUOTA_EXCEEDED:
+    "本日のAI共有利用枠の上限に達しました。個人BYOKキーを利用するか、明日再度お試しください。",
+  CSRF_FAILED:
+    "セキュリティ検証（CSRF）に失敗しました。ページを再読み込みしてください。",
   CONFLICT: "すでに使用されている値があります。",
   LOGIN_ID_TAKEN: "そのログインIDは既に使用されています。",
   INVALID_INVITE: "招待リンクが無効または期限切れです。",
   NOT_FOUND: "対象のデータが見つかりませんでした。",
   VALIDATION_ERROR: "入力内容を確認してください。",
-  DLP_BLOCKED: "個人情報が含まれている可能性があるため送信がブロックされました。",
-  PROVIDER_POLICY_VIOLATION: "選択されたAIプロバイダは部内機密コンテキストには利用できません。",
+  DLP_BLOCKED:
+    "個人情報が含まれている可能性があるため送信・保存がブロックされました。",
+  DLP_UNAVAILABLE:
+    "暗号化個人情報保護キー（PII_MASTER_KEY）が未設定のため安全側で送信を停止しました。",
+  PROVIDER_POLICY_VIOLATION:
+    "選択されたAIプロバイダは部内機密コンテキストには利用できません。",
+  BYOK_KEY_NOT_FOUND:
+    "選択されたプロバイダの個人BYOKキーが登録されていません。",
+  APPROVAL_EXPIRED: "このGatekeeper承認リクエストは有効期限が切れています。",
   INTERNAL_ERROR: "サーバー内部でエラーが発生しました。",
 };
 
@@ -189,19 +303,31 @@ async function apiRequest<T>(
 
   const contentType = response.headers.get("content-type") ?? "";
   const isJson = contentType.includes("application/json");
-  const payload = isJson ? ((await response.json().catch(() => null)) as unknown) : null;
+  const payload = isJson
+    ? ((await response.json().catch(() => null)) as unknown)
+    : null;
 
   if (!response.ok) {
-    if (payload && typeof payload === "object" && "error" in payload) {
+    if (payload && typeof payload === "object") {
+      const record = payload as Record<string, unknown>;
       const apiErr = payload as Partial<ApiErrorResponse>;
       throw new ApiError(
-        typeof apiErr.error === "string" ? apiErr.error : `HTTP ${response.status}`,
+        typeof apiErr.error === "string"
+          ? apiErr.error
+          : `HTTP ${response.status}`,
         response.status,
-        typeof apiErr.code === "string" ? apiErr.code : `HTTP_${response.status}`,
+        typeof apiErr.code === "string"
+          ? apiErr.code
+          : `HTTP_${response.status}`,
         Array.isArray(apiErr.issues) ? apiErr.issues : undefined,
+        record,
       );
     }
-    throw new ApiError(`HTTP ${response.status}`, response.status, `HTTP_${response.status}`);
+    throw new ApiError(
+      `HTTP ${response.status}`,
+      response.status,
+      `HTTP_${response.status}`,
+    );
   }
 
   return payload as T;
@@ -355,6 +481,284 @@ export function listAuditLogs(params?: {
 }
 
 // ---------------------------------------------------------------------------
+// v0.3: AI Providers, Quota & Personal BYOK Keys
+// ---------------------------------------------------------------------------
+export function fetchAiProviders(): Promise<ListAiProvidersResponse> {
+  return apiRequest<ListAiProvidersResponse>("/api/ai/providers");
+}
+
+export function fetchAiQuota(): Promise<AiQuotaResponse> {
+  return apiRequest<AiQuotaResponse>("/api/ai/quota");
+}
+
+export function listByokKeys(): Promise<ListByokKeysResponse> {
+  return apiRequest<ListByokKeysResponse>("/api/ai/keys");
+}
+
+export function upsertByokKey(
+  providerId: string,
+  payload: UpsertByokKeyRequest,
+): Promise<UpsertByokKeyResponse> {
+  return apiRequest<UpsertByokKeyResponse>(
+    `/api/ai/keys/${encodeURIComponent(providerId)}`,
+    {
+      method: "PUT",
+      body: payload,
+    },
+  );
+}
+
+export function deleteByokKey(
+  providerId: string,
+): Promise<{ ok: true; providerId: string }> {
+  return apiRequest<{ ok: true; providerId: string }>(
+    `/api/ai/keys/${encodeURIComponent(providerId)}`,
+    { method: "DELETE" },
+  );
+}
+
+// ---------------------------------------------------------------------------
+// v0.3: Club Knowledge Base (D1 FTS5)
+// ---------------------------------------------------------------------------
+export function listKnowledge(params?: {
+  q?: string;
+  tag?: string;
+  sensitivity?: ContextSensitivity | "";
+  status?: KnowledgeStatus | "";
+  limit?: number;
+  offset?: number;
+}): Promise<ListKnowledgeResponse> {
+  const sp = new URLSearchParams();
+  if (params?.q?.trim()) sp.set("q", params.q.trim());
+  if (params?.tag?.trim()) sp.set("tag", params.tag.trim());
+  if (params?.sensitivity) sp.set("sensitivity", params.sensitivity);
+  if (params?.status) sp.set("status", params.status);
+  if (params?.limit !== undefined) sp.set("limit", String(params.limit));
+  if (params?.offset !== undefined) sp.set("offset", String(params.offset));
+  const query = sp.toString();
+  return apiRequest<ListKnowledgeResponse>(
+    query ? `/api/knowledge?${query}` : "/api/knowledge",
+  );
+}
+
+export function getKnowledge(id: string): Promise<GetKnowledgeResponse> {
+  return apiRequest<GetKnowledgeResponse>(
+    `/api/knowledge/${encodeURIComponent(id)}`,
+  );
+}
+
+export function createKnowledge(
+  payload: CreateKnowledgeRequest,
+): Promise<GetKnowledgeResponse> {
+  return apiRequest<GetKnowledgeResponse>("/api/knowledge", {
+    method: "POST",
+    body: payload,
+  });
+}
+
+export function updateKnowledge(
+  id: string,
+  payload: UpdateKnowledgeRequest,
+): Promise<GetKnowledgeResponse> {
+  return apiRequest<GetKnowledgeResponse>(
+    `/api/knowledge/${encodeURIComponent(id)}`,
+    {
+      method: "PATCH",
+      body: payload,
+    },
+  );
+}
+
+export function deleteKnowledge(
+  id: string,
+): Promise<{ ok: true; id: string }> {
+  return apiRequest<{ ok: true; id: string }>(
+    `/api/knowledge/${encodeURIComponent(id)}`,
+    { method: "DELETE" },
+  );
+}
+
+// ---------------------------------------------------------------------------
+// v0.3: Outputs
+// ---------------------------------------------------------------------------
+export function listOutputs(params?: {
+  workspaceId?: string;
+  visibility?: OutputVisibility | "";
+  q?: string;
+}): Promise<ListOutputsResponse> {
+  const sp = new URLSearchParams();
+  if (params?.workspaceId?.trim()) sp.set("workspaceId", params.workspaceId.trim());
+  if (params?.visibility) sp.set("visibility", params.visibility);
+  if (params?.q?.trim()) sp.set("q", params.q.trim());
+  const query = sp.toString();
+  return apiRequest<ListOutputsResponse>(
+    query ? `/api/outputs?${query}` : "/api/outputs",
+  );
+}
+
+export function getOutput(id: string): Promise<GetOutputResponse> {
+  return apiRequest<GetOutputResponse>(
+    `/api/outputs/${encodeURIComponent(id)}`,
+  );
+}
+
+export function createOutput(
+  payload: CreateOutputRequest,
+): Promise<GetOutputResponse> {
+  return apiRequest<GetOutputResponse>("/api/outputs", {
+    method: "POST",
+    body: payload,
+  });
+}
+
+export function updateOutput(
+  id: string,
+  payload: UpdateOutputRequest,
+): Promise<GetOutputResponse> {
+  return apiRequest<GetOutputResponse>(
+    `/api/outputs/${encodeURIComponent(id)}`,
+    {
+      method: "PATCH",
+      body: payload,
+    },
+  );
+}
+
+export function deleteOutput(id: string): Promise<{ ok: true; id: string }> {
+  return apiRequest<{ ok: true; id: string }>(
+    `/api/outputs/${encodeURIComponent(id)}`,
+    { method: "DELETE" },
+  );
+}
+
+// ---------------------------------------------------------------------------
+// v0.3: Workspaces & Chat Messages
+// ---------------------------------------------------------------------------
+export function listWorkspaces(
+  scope?: WorkspaceScope | "",
+): Promise<ListWorkspacesResponse> {
+  const query = scope ? `?scope=${encodeURIComponent(scope)}` : "";
+  return apiRequest<ListWorkspacesResponse>(`/api/workspaces${query}`);
+}
+
+export function createWorkspace(
+  payload: CreateWorkspaceRequest,
+): Promise<{ workspace: WorkspaceSummary }> {
+  return apiRequest<{ workspace: WorkspaceSummary }>("/api/workspaces", {
+    method: "POST",
+    body: payload,
+  });
+}
+
+export function getWorkspaceDetail(
+  id: string,
+  since?: string,
+): Promise<WorkspaceDetailResponse> {
+  const query = since ? `?since=${encodeURIComponent(since)}` : "";
+  return apiRequest<WorkspaceDetailResponse>(
+    `/api/workspaces/${encodeURIComponent(id)}${query}`,
+  );
+}
+
+export function updateWorkspace(
+  id: string,
+  payload: UpdateWorkspaceRequest,
+): Promise<{ workspace: WorkspaceSummary }> {
+  return apiRequest<{ workspace: WorkspaceSummary }>(
+    `/api/workspaces/${encodeURIComponent(id)}`,
+    {
+      method: "PATCH",
+      body: payload,
+    },
+  );
+}
+
+export function deleteWorkspace(id: string): Promise<{ ok: true; id: string }> {
+  return apiRequest<{ ok: true; id: string }>(
+    `/api/workspaces/${encodeURIComponent(id)}`,
+    { method: "DELETE" },
+  );
+}
+
+export function addWorkspaceMember(
+  workspaceId: string,
+  payload: AddWorkspaceMemberRequest,
+): Promise<{ members: WorkspaceMemberItem[] }> {
+  return apiRequest<{ members: WorkspaceMemberItem[] }>(
+    `/api/workspaces/${encodeURIComponent(workspaceId)}/members`,
+    {
+      method: "POST",
+      body: payload,
+    },
+  );
+}
+
+export function removeWorkspaceMember(
+  workspaceId: string,
+  userId: string,
+): Promise<{ ok: true; userId: string }> {
+  return apiRequest<{ ok: true; userId: string }>(
+    `/api/workspaces/${encodeURIComponent(workspaceId)}/members/${encodeURIComponent(userId)}`,
+    { method: "DELETE" },
+  );
+}
+
+export function sendWorkspaceMessage(
+  workspaceId: string,
+  payload: SendWorkspaceMessageRequest,
+): Promise<SendWorkspaceMessageResponse> {
+  return apiRequest<SendWorkspaceMessageResponse>(
+    `/api/workspaces/${encodeURIComponent(workspaceId)}/messages`,
+    {
+      method: "POST",
+      body: payload,
+    },
+  );
+}
+
+// ---------------------------------------------------------------------------
+// v0.3: Gatekeeper Write-Tool Approvals
+// ---------------------------------------------------------------------------
+export function listGatekeeperApprovals(params?: {
+  workspaceId?: string;
+  status?: GatekeeperApprovalStatus | "";
+}): Promise<ListApprovalsResponse> {
+  const sp = new URLSearchParams();
+  if (params?.workspaceId?.trim()) sp.set("workspaceId", params.workspaceId.trim());
+  if (params?.status) sp.set("status", params.status);
+  const query = sp.toString();
+  return apiRequest<ListApprovalsResponse>(
+    query ? `/api/gatekeeper/approvals?${query}` : "/api/gatekeeper/approvals",
+  );
+}
+
+export function approveGatekeeperAction(
+  id: string,
+  payload: ApprovalActionRequest = {},
+): Promise<ApproveActionResponse> {
+  return apiRequest<ApproveActionResponse>(
+    `/api/gatekeeper/approvals/${encodeURIComponent(id)}/approve`,
+    {
+      method: "POST",
+      body: payload,
+    },
+  );
+}
+
+export function rejectGatekeeperAction(
+  id: string,
+  payload: ApprovalActionRequest = {},
+): Promise<RejectActionResponse> {
+  return apiRequest<RejectActionResponse>(
+    `/api/gatekeeper/approvals/${encodeURIComponent(id)}/reject`,
+    {
+      method: "POST",
+      body: payload,
+    },
+  );
+}
+
+// ---------------------------------------------------------------------------
 // Gatekeeper Preflight API (handles both 200 Allowed and 422 Blocked payloads)
 // ---------------------------------------------------------------------------
 export async function runGatekeeperPreflight(
@@ -414,6 +818,36 @@ export const SENSITIVITY_LABELS: Record<PiiSensitivity, string> = {
   public: "公開",
   restricted: "部内制限",
   confidential: "極秘",
+};
+
+export const CONTEXT_SENSITIVITY_LABELS: Record<ContextSensitivity, string> = {
+  public: "公開",
+  internal_club: "部内限定",
+};
+
+export const KNOWLEDGE_STATUS_LABELS: Record<KnowledgeStatus, string> = {
+  published: "公開中",
+  draft: "下書き",
+  archived: "アーカイブ",
+};
+
+export const OUTPUT_TYPE_LABELS: Record<OutputType, string> = {
+  document: "ドキュメント",
+  summary: "要約",
+  report: "レポート",
+  checklist: "チェックリスト",
+};
+
+export const OUTPUT_VISIBILITY_LABELS: Record<OutputVisibility, string> = {
+  private: "自分のみ",
+  workspace: "ワークスペース限定",
+  club: "部内共有",
+  public_link: "公開（OB含む）",
+};
+
+export const WORKSPACE_SCOPE_LABELS: Record<WorkspaceScope, string> = {
+  personal: "個人",
+  shared: "班共有",
 };
 
 export const DEFAULT_PII_FIELD_TEMPLATES: Record<

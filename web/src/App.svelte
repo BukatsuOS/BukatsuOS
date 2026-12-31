@@ -3,19 +3,36 @@
   import AuthView from "./components/AuthView.svelte";
   import DirectoryView from "./components/DirectoryView.svelte";
   import AuditView from "./components/AuditView.svelte";
+  import WorkspacesView from "./components/WorkspacesView.svelte";
+  import KnowledgeView from "./components/KnowledgeView.svelte";
+  import OutputsView from "./components/OutputsView.svelte";
   import {
     ApiError,
+    CONTEXT_SENSITIVITY_LABELS,
+    createWorkspace,
+    fetchAiProviders,
+    fetchAiQuota,
     fetchHealth,
     fetchMe,
     formatApiError,
+    formatDateTime,
+    listGatekeeperApprovals,
+    listWorkspaces,
     logout,
     ROLE_LABELS,
     runGatekeeperPreflight,
+    sendWorkspaceMessage,
+    WORKSPACE_SCOPE_LABELS,
+    type AiProviderMeta,
+    type AiQuotaResponse,
     type AuthUser,
     type ContextSensitivity,
+    type GatekeeperApprovalItem,
     type GatekeeperPreflightResponse,
     type HealthPayload,
     type UserPermissions,
+    type WorkspaceScope,
+    type WorkspaceSummary,
   } from "./lib/api";
 
   type NavKey =
@@ -100,9 +117,25 @@
   let inviteToken = $state<string | null>(null);
   let loggingOut = $state(false);
 
-  // Home Gatekeeper Preflight state
+  // Cross-view navigation targets
+  let pendingWorkspaceTargetId = $state<string | null>(null);
+  let pendingKnowledgeTargetId = $state<string | null>(null);
+  let pendingOutputTargetId = $state<string | null>(null);
+
+  // Home dashboard & AI prompt launcher state
+  let providers = $state<AiProviderMeta[]>([]);
+  let quota = $state<AiQuotaResponse | null>(null);
+  let recentWorkspaces = $state<WorkspaceSummary[]>([]);
+  let pendingApprovals = $state<GatekeeperApprovalItem[]>([]);
+  let pendingApprovalCount = $state(0);
+
   let prompt = $state("");
+  let homeProviderId = $state("workers-ai");
+  let homeMode = $state<"chat" | "no_agent">("chat");
+  let homeScope = $state<WorkspaceScope>("personal");
   let contextSensitivity = $state<ContextSensitivity>("internal_club");
+  let homeUseKnowledge = $state(true);
+  let launchLoading = $state(false);
   let preflightLoading = $state(false);
   let preflightResult = $state<GatekeeperPreflightResponse | null>(null);
   let preflightError = $state<string | null>(null);
@@ -116,6 +149,10 @@
   const currentView = $derived(
     visibleNavItems.find((item) => item.key === activeNav) ??
       visibleNavItems[0]!,
+  );
+
+  const selectedHomeProvider = $derived(
+    providers.find((p) => p.id === homeProviderId) ?? providers[0] ?? null,
   );
 
   function applyTheme(next: "dark" | "light", persist = true) {
@@ -137,6 +174,25 @@
   function selectNav(key: NavKey) {
     activeNav = key;
     sidebarOpen = false;
+    if (key === "home" && currentUser) {
+      void loadHomeDashboard();
+    }
+  }
+
+  function openWorkspaceById(id: string) {
+    pendingWorkspaceTargetId = id;
+    activeNav = "workspaces";
+    sidebarOpen = false;
+  }
+
+  function handleNavigateToEntity(kind: "output" | "knowledge", id: string) {
+    if (kind === "output") {
+      pendingOutputTargetId = id;
+      activeNav = "outputs";
+    } else {
+      pendingKnowledgeTargetId = id;
+      activeNav = "knowledge";
+    }
   }
 
   function clearInviteQuery() {
@@ -173,15 +229,46 @@
     }
   }
 
+  async function loadHomeDashboard() {
+    try {
+      const [provRes, quotaRes, wsRes, appRes] = await Promise.all([
+        fetchAiProviders().catch(() => null),
+        fetchAiQuota().catch(() => null),
+        listWorkspaces().catch(() => ({ workspaces: [] })),
+        listGatekeeperApprovals({ status: "pending" }).catch(() => ({
+          approvals: [],
+        })),
+      ]);
+      if (provRes) {
+        providers = provRes.providers;
+        if (!provRes.providers.some((p) => p.id === homeProviderId)) {
+          homeProviderId = provRes.defaultProviderId;
+        }
+      }
+      if (quotaRes) {
+        quota = quotaRes;
+      }
+      recentWorkspaces = wsRes.workspaces.slice(0, 4);
+      pendingApprovals = appRes.approvals;
+      pendingApprovalCount = appRes.approvals.length;
+    } catch {
+      // Non-fatal dashboard fetch failure
+    }
+  }
+
   async function refreshSession() {
     authChecking = true;
     try {
       const me = await fetchMe();
       currentUser = me.user;
       permissions = me.permissions;
+      if (me.user.role === "alumni") {
+        contextSensitivity = "public";
+      }
       if (activeNav === "audit" && !me.permissions.canViewAuditLogs) {
         activeNav = "home";
       }
+      void loadHomeDashboard();
     } catch {
       currentUser = null;
       permissions = null;
@@ -207,23 +294,89 @@
       permissions = null;
       preflightResult = null;
       preflightError = null;
+      recentWorkspaces = [];
+      pendingApprovals = [];
+      pendingApprovalCount = 0;
+      quota = null;
       sidebarOpen = false;
       activeNav = "home";
       loggingOut = false;
     }
   }
 
-  async function submitPrompt(event: SubmitEvent) {
+  async function launchWorkspaceFromHome(event: SubmitEvent) {
     event.preventDefault();
     const text = prompt.trim();
-    if (!text || preflightLoading) return;
+    if (!text || launchLoading || preflightLoading) return;
+
+    launchLoading = true;
+    preflightError = null;
+    preflightResult = null;
+
+    try {
+      // Pre-check DLP & Policy before creating a workspace when in AI chat mode
+      if (homeMode === "chat") {
+        const pre = await runGatekeeperPreflight({
+          prompt: text,
+          providerId: homeProviderId,
+          contextSensitivity,
+          includesInternalKnowledge:
+            homeUseKnowledge && contextSensitivity === "internal_club",
+        });
+        if (!pre.allowed) {
+          preflightResult = pre;
+          return;
+        }
+      }
+
+      const firstLine = text.split(/\r?\n/)[0]?.trim() ?? text;
+      const autoTitle =
+        firstLine.length > 36 ? `${firstLine.slice(0, 36)}…` : firstLine;
+
+      const created = await createWorkspace({
+        title: autoTitle || "新しいワークスペース",
+        scope: homeScope,
+        contextSensitivity,
+      });
+
+      await sendWorkspaceMessage(created.workspace.id, {
+        content: text,
+        mode: homeMode,
+        providerId: homeMode === "chat" ? homeProviderId : undefined,
+        useKnowledgeSearch: homeMode === "chat" ? homeUseKnowledge : false,
+      });
+
+      prompt = "";
+      void loadHomeDashboard();
+      openWorkspaceById(created.workspace.id);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        currentUser = null;
+        permissions = null;
+        return;
+      }
+      preflightError = formatApiError(
+        err,
+        "ワークスペースの開始に失敗しました。",
+      );
+    } finally {
+      launchLoading = false;
+    }
+  }
+
+  async function runPreflightOnly() {
+    const text = prompt.trim();
+    if (!text || preflightLoading || launchLoading) return;
 
     preflightLoading = true;
     preflightError = null;
     try {
       preflightResult = await runGatekeeperPreflight({
         prompt: text,
+        providerId: homeProviderId,
         contextSensitivity,
+        includesInternalKnowledge:
+          homeUseKnowledge && contextSensitivity === "internal_club",
       });
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
@@ -321,6 +474,9 @@
             onclick={() => selectNav(item.key)}
           >
             <span>{item.label}</span>
+            {#if item.key === "workspaces" && pendingApprovalCount > 0}
+              <span class="badge badge-warn">{pendingApprovalCount}</span>
+            {/if}
           </button>
         {/each}
       </nav>
@@ -390,11 +546,20 @@
           <div class="topbar-title">{currentView.label}</div>
         </div>
         <div class="topbar-meta">
+          {#if pendingApprovalCount > 0}
+            <button
+              type="button"
+              class="badge badge-warn topbar-badge-btn"
+              onclick={() => selectNav("workspaces")}
+            >
+              承認待ち {pendingApprovalCount} 件
+            </button>
+          {/if}
           <span class="badge badge-accent">
             {ROLE_LABELS[currentUser.role]}
           </span>
           <span class="topbar-meta-text">
-            Cloudflare Workers Free · Zero-PII Gatekeeper
+            Cloudflare Workers Free · 4-Layer AI Gatekeeper
           </span>
         </div>
       </header>
@@ -420,39 +585,108 @@
             <p class="eyebrow">{health?.club.name ?? "BukatsuOS Workspace"}</p>
             <h1>何に取り組みますか？</h1>
             <p class="subtitle">
-              部内ナレッジ検索・GitHub進捗確認・成果物作成を 4層 AI Gatekeeper で安全に支援します。
+              部内ナレッジ検索（D1 FTS5）・永続ワークスペース・成果物管理を 4層 AI Gatekeeper で安全に支援します。
             </p>
           </div>
 
-          <form class="prompt-card" onsubmit={submitPrompt}>
-            <label class="sr-only" for="gatekeeper-prompt">
-              AIプロンプト事前チェック入力
+          <form class="prompt-card" onsubmit={launchWorkspaceFromHome}>
+            <label class="sr-only" for="home-prompt">
+              新規ワークスペース開始プロンプト
             </label>
             <textarea
-              id="gatekeeper-prompt"
+              id="home-prompt"
               bind:value={prompt}
               rows="3"
-              placeholder="例: 文化祭展示リポジトリの未完了Issueを整理して、デモ手順書の案を作って"
+              placeholder="例: 文化祭展示の環境構築手順を部内ナレッジから調べて、チェックリスト案を作って"
             ></textarea>
-            <div class="prompt-actions">
-              <label class="context-select">
-                <span>コンテキスト:</span>
+
+            <div class="prompt-options">
+              <label class="opt-item">
+                <span>プロバイダ:</span>
+                <select bind:value={homeProviderId} disabled={homeMode === "no_agent"}>
+                  {#each providers as p (p.id)}
+                    <option value={p.id}>{p.label}</option>
+                  {/each}
+                  {#if providers.length === 0}
+                    <option value="workers-ai">Workers AI (no_training)</option>
+                  {/if}
+                </select>
+              </label>
+
+              {#if selectedHomeProvider && homeMode === "chat"}
+                <span
+                  class={[
+                    "badge",
+                    selectedHomeProvider.dataPolicy === "no_training"
+                      ? "badge-ok"
+                      : "badge-warn",
+                  ]}
+                >
+                  {selectedHomeProvider.dataPolicy}
+                </span>
+              {/if}
+
+              <label class="opt-item">
+                <span>種別:</span>
+                <select bind:value={homeScope}>
+                  <option value="personal">個人ワークスペース</option>
+                  <option value="shared">班共有ワークスペース</option>
+                </select>
+              </label>
+
+              <label class="opt-item">
+                <span>機密区分:</span>
                 <select bind:value={contextSensitivity}>
-                  <option value="internal_club">
-                    部内限定 (no_training必須)
-                  </option>
+                  {#if currentUser.role !== "alumni"}
+                    <option value="internal_club">部内限定 (no_training必須)</option>
+                  {/if}
                   <option value="public">公開情報のみ</option>
                 </select>
               </label>
-              <button
-                type="submit"
-                class="btn btn-primary"
-                disabled={preflightLoading || !prompt.trim()}
-              >
-                {preflightLoading
-                  ? "Gatekeeper確認中..."
-                  : "Gatekeeper 事前チェック"}
-              </button>
+            </div>
+
+            <div class="prompt-actions">
+              <div class="prompt-toggles">
+                <label class="check-opt">
+                  <input
+                    type="checkbox"
+                    checked={homeMode === "no_agent"}
+                    onchange={(e) => {
+                      homeMode = (e.currentTarget as HTMLInputElement).checked
+                        ? "no_agent"
+                        : "chat";
+                    }}
+                  />
+                  <span>No agent（メモのみ）</span>
+                </label>
+
+                {#if homeMode === "chat"}
+                  <label class="check-opt">
+                    <input type="checkbox" bind:checked={homeUseKnowledge} />
+                    <span>部内ナレッジ FTS5 検索</span>
+                  </label>
+                {/if}
+              </div>
+
+              <div class="prompt-btns">
+                <button
+                  type="button"
+                  class="btn btn-sm"
+                  disabled={preflightLoading || launchLoading || !prompt.trim()}
+                  onclick={runPreflightOnly}
+                >
+                  {preflightLoading ? "検査中..." : "Gatekeeper 事前チェック"}
+                </button>
+                <button
+                  type="submit"
+                  class="btn btn-primary"
+                  disabled={launchLoading || preflightLoading || !prompt.trim()}
+                >
+                  {launchLoading
+                    ? "ワークスペース作成中..."
+                    : "ワークスペースを開始 →"}
+                </button>
+              </div>
             </div>
           </form>
 
@@ -497,50 +731,175 @@
             </div>
           {/if}
 
+          <!-- v0.3 Dashboard Row: Quota + Pending Approvals + Recent Workspaces -->
+          <div class="dash-grid">
+            <div class="card">
+              <div class="card-head-row">
+                <span class="badge badge-info">AI 共有クォータ</span>
+                {#if quota}
+                  <span class="mono field-hint">{quota.utcDate}</span>
+                {/if}
+              </div>
+              <h3>本日の利用残量</h3>
+              {#if quota}
+                <div class="quota-stats">
+                  <div>
+                    <span class="quota-label">あなた</span>
+                    <strong class="quota-num">
+                      {quota.userRemaining} / {quota.userLimit}
+                    </strong>
+                  </div>
+                  <div>
+                    <span class="quota-label">部活全体</span>
+                    <strong class="quota-num">
+                      {quota.clubRemaining} / {quota.clubLimit}
+                    </strong>
+                  </div>
+                </div>
+                <p>
+                  {quota.allowPersonalByok
+                    ? "個人BYOKキー利用時は共有枠を消費しません。"
+                    : "部活共有クォータで運用中です。"}
+                </p>
+              {:else}
+                <p>ワークスペースで AI チャットを利用すると残量が表示されます。</p>
+              {/if}
+            </div>
+
+            <div class="card">
+              <div class="card-head-row">
+                <span
+                  class={[
+                    "badge",
+                    pendingApprovalCount > 0 ? "badge-warn" : "badge-ok",
+                  ]}
+                >
+                  Gatekeeper 承認キュー
+                </span>
+                <span class="mono field-hint">{pendingApprovalCount} 件</span>
+              </div>
+              <h3>未承認の書き込み提案</h3>
+              {#if pendingApprovals.length === 0}
+                <p>
+                  現在、承認待ちの AI 書き込み提案はありません。AI が成果物やナレッジ下書きを提案するとここに表示されます。
+                </p>
+              {:else}
+                <ul class="mini-list">
+                  {#each pendingApprovals.slice(0, 3) as app (app.id)}
+                    <li>
+                      <button
+                        type="button"
+                        class="mini-link"
+                        onclick={() => openWorkspaceById(app.workspaceId)}
+                      >
+                        <span class="badge badge-warn">{app.toolName}</span>
+                        <span>{app.payload.title}</span>
+                      </button>
+                    </li>
+                  {/each}
+                </ul>
+              {/if}
+            </div>
+
+            <div class="card">
+              <div class="card-head-row">
+                <span class="badge badge-accent">最近のワークスペース</span>
+                <button
+                  type="button"
+                  class="link-inline"
+                  onclick={() => selectNav("workspaces")}
+                >
+                  すべて見る
+                </button>
+              </div>
+              <h3>続きから再開</h3>
+              {#if recentWorkspaces.length === 0}
+                <p>
+                  まだワークスペースがありません。上のプロンプトバーから最初のワークスペースを作成できます。
+                </p>
+              {:else}
+                <ul class="mini-list">
+                  {#each recentWorkspaces as ws (ws.id)}
+                    <li>
+                      <button
+                        type="button"
+                        class="mini-link"
+                        onclick={() => openWorkspaceById(ws.id)}
+                      >
+                        <span class="badge">
+                          {WORKSPACE_SCOPE_LABELS[ws.scope]}
+                        </span>
+                        <span class="ws-mini-title">{ws.title}</span>
+                        <span class="mono field-hint">
+                          {CONTEXT_SENSITIVITY_LABELS[ws.contextSensitivity]}
+                        </span>
+                      </button>
+                    </li>
+                  {/each}
+                </ul>
+              {/if}
+            </div>
+          </div>
+
           <div class="grid">
+            <button
+              type="button"
+              class="card card-action"
+              onclick={() => selectNav("knowledge")}
+            >
+              <span class="badge badge-accent">D1 FTS5</span>
+              <h3>部内ナレッジベース</h3>
+              <p>
+                環境構築手順・部則・ノウハウを FTS5 全文検索と DLP 保護付きで共有します。
+              </p>
+            </button>
+
+            <button
+              type="button"
+              class="card card-action"
+              onclick={() => selectNav("outputs")}
+            >
+              <span class="badge badge-info">Markdown Library</span>
+              <h3>成果物 (Outputs)</h3>
+              <p>
+                Gatekeeper 承認済みの議事録・レポート・チェックリストを閲覧・ダウンロードします。
+              </p>
+            </button>
+
             <button
               type="button"
               class="card card-action"
               onclick={() => selectNav("directory")}
             >
-              <span class="badge badge-accent">v0.2 Available</span>
-              <h3>部員名簿 & カテゴリ別 PII</h3>
+              <span class="badge badge-ok">Encrypted PII</span>
+              <h3>部員名簿 & 招待管理</h3>
               <p>
-                公開プロフィール閲覧、暗号化PII編集、招待リンク発行・権限委譲を管理します。
+                公開プロフィール、AES-GCM 暗号化 PII、招待リンク発行・権限委譲を管理します。
               </p>
             </button>
-
-            {#if permissions.canViewAuditLogs}
-              <button
-                type="button"
-                class="card card-action"
-                onclick={() => selectNav("audit")}
-              >
-                <span class="badge badge-info">Advisor Only</span>
-                <h3>監査ログ (Audit Logs)</h3>
-                <p>
-                  他部員の非公開カテゴリ閲覧・編集や認証・DLPブロック履歴を確認します。
-                </p>
-              </button>
-            {:else}
-              <div class="card">
-                <span class="badge">4-Layer Defense</span>
-                <h3>4層 AI 情報漏えい防止</h3>
-                <p>
-                  構造的PII隔離・送信前DLP（実名照合）・プロバイダーポリシー制御・D1 AES-GCM暗号化を標準装備。
-                </p>
-              </div>
-            {/if}
-
-            <div class="card">
-              <span class="badge">Free Tier</span>
-              <h3>クレカ不要・無料枠完結</h3>
-              <p>
-                Workers Free + D1 (FTS5) + KV + Workers AI のみで動作。拡張機能で段階的にスケール可能。
-              </p>
-            </div>
           </div>
         </section>
+      {:else if activeNav === "workspaces"}
+        <WorkspacesView
+          {currentUser}
+          initialWorkspaceId={pendingWorkspaceTargetId}
+          onConsumeInitialWorkspace={() => (pendingWorkspaceTargetId = null)}
+          onNavigateToEntity={handleNavigateToEntity}
+          onPendingCountChange={(c) => (pendingApprovalCount = c)}
+          onQuotaUpdated={(q) => (quota = q)}
+        />
+      {:else if activeNav === "knowledge"}
+        <KnowledgeView
+          {currentUser}
+          initialDocId={pendingKnowledgeTargetId}
+          onConsumeInitialDoc={() => (pendingKnowledgeTargetId = null)}
+        />
+      {:else if activeNav === "outputs"}
+        <OutputsView
+          {currentUser}
+          initialOutputId={pendingOutputTargetId}
+          onConsumeInitialOutput={() => (pendingOutputTargetId = null)}
+        />
       {:else if activeNav === "directory"}
         <DirectoryView {currentUser} {permissions} />
       {:else if activeNav === "audit" && permissions.canViewAuditLogs}
@@ -552,8 +911,13 @@
             <h2>{currentView.label}</h2>
             <p>{currentView.desc}</p>
             <p class="hint">
-              このビューは次マイルストーンで接続予定です。認証・RBAC・カテゴリ別PII・監査ログはすでに利用可能です。
+              このビューは次マイルストーンで接続予定です。Workspaces / Knowledge / Outputs / Directory / Audit Logs はすでに利用可能です。
             </p>
+            {#if health}
+              <p class="field-hint mono">
+                Server v{health.version} · {formatDateTime(new Date().toISOString())}
+              </p>
+            {/if}
           </div>
         </section>
       {/if}
@@ -649,6 +1013,9 @@
   }
 
   .nav-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
     text-align: left;
     border: 0;
     background: transparent;
@@ -803,6 +1170,11 @@
     color: var(--text-muted);
   }
 
+  .topbar-badge-btn {
+    border: 0;
+    cursor: pointer;
+  }
+
   .invite-logged-in-banner {
     background: var(--info-soft);
     border-bottom: 1px solid var(--border);
@@ -817,12 +1189,12 @@
 
   .home-stage {
     width: 100%;
-    max-width: 860px;
+    max-width: 960px;
     margin: 0 auto;
-    padding: 44px 20px 64px;
+    padding: 38px 20px 64px;
     display: flex;
     flex-direction: column;
-    gap: 22px;
+    gap: 20px;
   }
 
   .hero {
@@ -867,6 +1239,32 @@
     line-height: 1.5;
   }
 
+  .prompt-options {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    border-top: 1px solid var(--border);
+    padding-top: 10px;
+  }
+
+  .opt-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 0.8rem;
+    color: var(--text-muted);
+  }
+
+  .opt-item select {
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 4px 8px;
+    color: var(--text);
+    font-size: 0.82rem;
+  }
+
   .prompt-actions {
     display: flex;
     flex-wrap: wrap;
@@ -877,20 +1275,26 @@
     padding-top: 10px;
   }
 
-  .context-select {
-    display: inline-flex;
+  .prompt-toggles {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 14px;
     align-items: center;
-    gap: 8px;
-    font-size: 0.84rem;
-    color: var(--text-muted);
   }
 
-  .context-select select {
-    background: var(--bg);
-    border: 1px solid var(--border);
-    border-radius: 6px;
-    padding: 5px 8px;
-    color: var(--text);
+  .check-opt {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 0.82rem;
+    color: var(--text-muted);
+    cursor: pointer;
+  }
+
+  .prompt-btns {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
   }
 
   .result-card {
@@ -918,9 +1322,10 @@
     margin-bottom: 6px;
   }
 
+  .dash-grid,
   .grid {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
     gap: 14px;
   }
 
@@ -934,6 +1339,91 @@
     flex-direction: column;
     align-items: flex-start;
     gap: 8px;
+  }
+
+  .card-head-row {
+    width: 100%;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .quota-stats {
+    width: 100%;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+    padding: 8px 10px;
+    border-radius: var(--radius-sm);
+    background: var(--bg-subtle);
+    border: 1px solid var(--border);
+  }
+
+  .quota-stats > div {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .quota-label {
+    font-size: 0.72rem;
+    color: var(--text-muted);
+  }
+
+  .quota-num {
+    font-size: 1rem;
+  }
+
+  .mini-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .mini-link {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--bg-subtle);
+    padding: 6px 8px;
+    font-size: 0.8rem;
+    cursor: pointer;
+    text-align: left;
+  }
+
+  .mini-link:hover {
+    border-color: var(--accent);
+    background: var(--bg-hover);
+  }
+
+  .ws-mini-title {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .link-inline {
+    border: 0;
+    background: transparent;
+    color: var(--accent);
+    font-size: 0.78rem;
+    font-weight: 600;
+    cursor: pointer;
+    padding: 0;
+  }
+
+  .link-inline:hover {
+    text-decoration: underline;
   }
 
   .card-action {

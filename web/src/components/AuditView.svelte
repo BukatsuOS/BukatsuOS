@@ -33,6 +33,12 @@
     { value: "auth.invite_revoked", label: "auth.invite_revoked (招待無効化)" },
     { value: "ai.dlp_blocked", label: "ai.dlp_blocked (DLPブロック)" },
     { value: "ai.policy_blocked", label: "ai.policy_blocked (ポリシーブロック)" },
+    { value: "ai.byok_updated", label: "ai.byok_updated (BYOK登録・更新)" },
+    { value: "ai.byok_deleted", label: "ai.byok_deleted (BYOK削除)" },
+    { value: "gatekeeper.approved", label: "gatekeeper.approved (書き込み承認)" },
+    { value: "gatekeeper.rejected", label: "gatekeeper.rejected (書き込み却下)" },
+    { value: "knowledge.created", label: "knowledge.created (ナレッジ作成)" },
+    { value: "output.created", label: "output.created (成果物作成)" },
   ];
 
   const CATEGORY_OPTIONS: ReadonlyArray<{ value: string; label: string }> = [
