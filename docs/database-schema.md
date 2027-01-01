@@ -1,6 +1,6 @@
-# データベース・ストレージ設計書（Cloudflare D1 + KV）
+# データベース・ストレージ設計書（Cloudflare D1 + KV + Durable Objects）
 
-本ドキュメントは、BukatsuOS の永続データ層である **Cloudflare D1（Drizzle ORM / SQLite + FTS5）** および **Cloudflare KV** の完全なスキーマ仕様を定義する。すべてのテーブル名・カラム名・インデックス名・制約は `src/db/schema.ts`、`drizzle/0000_init.sql`、および `src/db/kv.ts` と 100% 一致する。
+本ドキュメントは、BukatsuOS の永続・状態管理データ層である **Cloudflare D1（Drizzle ORM / SQLite + FTS5）**、**Cloudflare KV**、および **Cloudflare Durable Objects (SQLite)**（`src/do/*.ts`）の完全なスキーマ仕様を定義する。すべてのテーブル名・カラム名・インデックス名・制約は `src/db/schema.ts`、`drizzle/0000_init.sql`、`src/db/kv.ts`、および `src/do/*.ts` と 100% 一致する。
 
 ---
 
@@ -427,15 +427,73 @@ v1:<iv_b64>:<ct_b64>
 
 ## 8. Cloudflare KV キー名前空間（`src/db/kv.ts`）
 
-KV Free 枠の書き込み制限（1,000 writes/day）を遵守するため、KV は以下の 5 名前空間のみに厳格限定する。
+KV Free 枠の書き込み制限（1,000 writes/day）を遵守するため、AI クォータ（`ai:quota:*`）、レート制限カウンタ（`rl:*` / `ratelimit:*`）、および短命トークン（`webauthn:challenge:*` / `oauth_state`）は **KV から完全に排除**し、`ClubStateDO` の SQLite へ移行した。KV は読み取り中心（Read-Heavy）のログインセッションキャッシュのみに厳格限定する。
 
 | 用途 | キーパターン（`kvKeys`） | 格納値形式 | 推奨 TTL |
 | :--- | :--- | :--- | :--- |
-| **ログインセッション** | `session:<tokenHash>` | `SessionRecord` JSON (`{ userId, role, expiresAt }`) | `auth.sessionTtlSeconds`（デフォルト 7 日） |
-| **部員別 AI 日次クォータ** | `quota:ai:user:<userId>:<YYYY-MM-DD>` | 整数文字列（当日リクエスト数） | 172,800 秒（48 時間） |
-| **部活全体 AI 日次クォータ** | `quota:ai:club:<YYYY-MM-DD>` | 整数文字列（当日リクエスト総数） | 172,800 秒（48 時間） |
-| **レート制限カウンタ** | `ratelimit:<scope>:<key>:<window>` | 整数文字列（ログイン試行・Webhook 等） | ウィンドウ長 × 2 |
-| **WebAuthn チャレンジ** | `webauthn:challenge:<id>` | チャレンジ文字列／メタ JSON | 300 秒（5 分、検証後即削除） |
+| **ログインセッションキャッシュ** | `session:<tokenHash>` | `SessionRecord` JSON (`{ userId, role, expiresAt }`) | `auth.sessionTtlSeconds`（デフォルト 7 日） |
 
 > [!TIP]
-> KV 書き込み回数を抑えるため、ログイン済みセッションの通常読み取り（`KV.get`）ではスライディング延長による `KV.put` を毎リクエスト行わず、有効期限が残り 24 時間未満になった場合のみ更新する設計を推奨する。
+> セッション検証時は `KV.get(kvKeys.session(tokenHash))` のみを行い、通常リクエストで `KV.put` を発生させない。これにより、KV 書き込みはログイン時・登録時（`createSession`）とログアウト時（`deleteSession`）のみに抑えられる。
+
+---
+
+## 9. Durable Objects SQLite スキーマ & 状態管理（`src/do/`）
+
+SQLite ベース Durable Objects（`wrangler.jsonc` の `migrations` `tag: "v1"` / `new_sqlite_classes`）により、Workers Free 枠内で原子的カウンタ・単発消費トークン・通知リトライキュー・WebSocket Hibernation を提供する。
+
+### 9.1 `ClubStateDO`（`src/do/club-state.ts`）
+
+#### (1) `ai_daily_quotas`（AI 日次クォータ）
+- **インスタンス**: `env.CLUB_STATE_DO.getByName("ai-quota")`（ユーザー上限と部活全体上限を単一の `transactionSync` 内で同時に検査・加算するため単一コーディネータを使用）
+- **テーブル定義**:
+  - `utc_date TEXT NOT NULL`（`YYYY-MM-DD`）
+  - `scope_key TEXT NOT NULL`（`"club"` または `"user:<userId>"`）
+  - `count INTEGER NOT NULL DEFAULT 0`
+  - `PRIMARY KEY (utc_date, scope_key)`
+- **クリーンアップ**: `alarm()` により UTC で 2 日以上前の日付行を自動削除（KV 読み書き 0 回）。
+
+#### (2) `rate_limits`（固定ウィンドウ・レート制限カウンタ）
+- **インスタンス**: `env.CLUB_STATE_DO.getByName("ratelimit:<scope>:<key>")`（`/api/auth/login` の `auth_login`、`/api/auth/register` の `auth_register`、`/api/auth/invites/:token/preview` の `invite_preview` 等でシャーディング）
+- **テーブル定義**:
+  - `bucket_key TEXT PRIMARY KEY`（`${scope}:${key}:${windowId}`）
+  - `count INTEGER NOT NULL`
+  - `expires_at_ms INTEGER NOT NULL`
+  - インデックス: `idx_rate_limits_expires (expires_at_ms)`
+- **クリーンアップ**: `checkRateLimit` 実行時および `alarm()` で期限切れ行を削除（KV 書き込み 0 回）。
+
+#### (3) `ephemeral_tokens`（短命ワンタイムトークン: WebAuthn チャレンジ / OAuth state）
+- **インスタンス**: `env.CLUB_STATE_DO.getByName("ephemeral-tokens")`
+- **テーブル定義**:
+  - `token_key TEXT PRIMARY KEY`（`${kind}:${tokenId}`）
+  - `kind TEXT NOT NULL`（`'webauthn_challenge' | 'oauth_state'`）
+  - `payload_json TEXT NOT NULL`
+  - `expires_at_ms INTEGER NOT NULL`
+  - インデックス: `idx_ephemeral_tokens_expires (expires_at_ms)`
+- **単発消費保証**: `consumeEphemeralToken` は `transactionSync` 内で `DELETE FROM ephemeral_tokens WHERE token_key = ? RETURNING payload_json, expires_at_ms` を実行し、存在かつ `expires_at_ms > nowMs` の場合のみペイロードを返す（再利用不可）。期限切れの未使用トークンは `alarm()` で自動削除される。
+
+### 9.2 `NotificationQueueDO`（`src/do/notification-queue.ts`）
+
+- **インスタンス**: `env.NOTIFICATION_QUEUE_DO.getByName("default")`
+- **テーブル定義 (`notification_deliveries`)**:
+  - `id TEXT PRIMARY KEY`
+  - `idempotency_key TEXT NOT NULL UNIQUE`（二重配信防止用の一意キー）
+  - `adapter_id TEXT NOT NULL`（例: `"notify-discord-webhook"`）
+  - `event TEXT NOT NULL`
+  - `payload_json TEXT NOT NULL`（DLP 検査済みの非 PII ペイロード）
+  - `status TEXT NOT NULL CHECK (status IN ('pending', 'retrying', 'delivered', 'failed'))`
+  - `attempt_count INTEGER NOT NULL DEFAULT 0`
+  - `max_attempts INTEGER NOT NULL DEFAULT 5`
+  - `next_attempt_at_ms INTEGER`
+  - `last_http_status INTEGER`
+  - `last_error TEXT`（Webhook URL・シークレット等をマスク済み）
+  - `created_at TEXT NOT NULL`
+  - `updated_at TEXT NOT NULL`
+  - インデックス: `idx_notification_deliveries_status_next (status, next_attempt_at_ms)`, `idx_notification_deliveries_created (created_at)`
+- **耐障害・保持ポリシー**: `enqueue()` 時に外部 `fetch` 実行前へ初期リカバリリース（`status = 'retrying'`, `next_attempt_at_ms = now + 60s`）を永続化＋`alarm()` 設定。`alarm()` は 1 回あたり最大 10 件（`LIMIT 10`）の有界バッチ処理を行い、`delivered` / `failed` 履歴は直近 200 件・30 日以内で自動プルーニングする。
+
+### 9.3 `WorkspaceRoomDO`（`src/do/workspace-room.ts`）
+
+- **インスタンス**: `env.WORKSPACE_ROOM_DO.getByName(workspaceId)`（`scope === 'shared'` の共有 Workspace のみ）
+- **状態管理モデル**: **ステートレスな WebSocket Hibernation 接続レジストリ**（D1 が全メッセージ・メンバー・承認状態の Source of Truth）。
+- **アタッチメント / タグ**: `ctx.acceptWebSocket(server, [userId])` でユーザー単位タグを付与し、`server.serializeAttachment({ userId, handle })` に非機密メタデータのみを保持する。メンバー削除時は `disconnectUser(userId)`（`4003`）、Workspace 削除時は `closeAll()`（`4004`）で即時切断する。

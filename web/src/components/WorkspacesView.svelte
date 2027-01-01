@@ -5,6 +5,7 @@
     addWorkspaceMember,
     ApiError,
     approveGatekeeperAction,
+    buildWorkspaceWebSocketUrl,
     CONTEXT_SENSITIVITY_LABELS,
     createWorkspace,
     deleteByokKey,
@@ -37,6 +38,7 @@
     type UserByokKeySummary,
     type WorkspaceMemberItem,
     type WorkspaceMessageItem,
+    type WorkspacePushEvent,
     type WorkspaceScope,
     type WorkspaceSummary,
   } from "../lib/api";
@@ -144,9 +146,18 @@
   let byokNotice = $state<string | null>(null);
   let deletingByokProvider = $state<string | null>(null);
 
-  // Polling timer (shared workspaces only, paused when tab hidden)
+  // WebSocket real-time sync + 20s polling fallback (shared workspaces only)
   const SHARED_POLL_INTERVAL_MS = 20_000;
+  const MAX_WS_RECONNECT_ATTEMPTS = 4;
   let pollTimer: ReturnType<typeof setInterval> | null = null;
+  let wsSocket: WebSocket | null = null;
+  let wsTargetId: string | null = null;
+  let wsReconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  let wsReconnectAttempts = 0;
+  let wsHadFallback = false;
+  let wsSyncMode = $state<"idle" | "connecting" | "websocket" | "fallback">(
+    "idle",
+  );
   let tabVisible = $state(true);
 
   const selectedProvider = $derived(
@@ -263,6 +274,10 @@
   }
 
   async function selectWorkspace(id: string) {
+    disconnectWorkspaceSocket();
+    stopPollingFallback();
+    wsReconnectAttempts = 0;
+    wsHadFallback = false;
     activeWorkspaceId = id;
     mobileListOpen = false;
     detailLoading = true;
@@ -334,11 +349,8 @@
     }
   }
 
-  function restartPollLoop() {
-    if (pollTimer) {
-      clearInterval(pollTimer);
-      pollTimer = null;
-    }
+  function startPollingFallback() {
+    if (pollTimer) return;
     if (activeWorkspace?.scope === "shared") {
       pollTimer = setInterval(() => {
         void pollActiveWorkspace(false);
@@ -346,14 +358,217 @@
     }
   }
 
-  $effect(() => {
-    const scope = activeWorkspace?.scope;
-    const id = activeWorkspaceId;
-    if (id && scope === "shared") {
-      restartPollLoop();
-    } else if (pollTimer) {
+  function stopPollingFallback() {
+    if (pollTimer) {
       clearInterval(pollTimer);
       pollTimer = null;
+    }
+  }
+
+  function clearWsReconnectTimer() {
+    if (wsReconnectTimer) {
+      clearTimeout(wsReconnectTimer);
+      wsReconnectTimer = null;
+    }
+  }
+
+  function disconnectWorkspaceSocket() {
+    clearWsReconnectTimer();
+    if (wsSocket) {
+      const old = wsSocket;
+      wsSocket = null;
+      wsTargetId = null;
+      try {
+        if (old.readyState === 0 || old.readyState === 1) {
+          old.close(1000, "Workspace switched");
+        }
+      } catch {
+        // Ignore close errors
+      }
+    }
+    wsSyncMode = "idle";
+  }
+
+  function handleWorkspacePushEvent(workspaceId: string, rawData: string) {
+    let parsed: (WorkspacePushEvent | { type: "pong"; timestamp?: string }) | null =
+      null;
+    try {
+      parsed = JSON.parse(rawData) as
+        | WorkspacePushEvent
+        | { type: "pong"; timestamp?: string };
+    } catch {
+      return;
+    }
+    if (!parsed || typeof parsed !== "object") return;
+    if (parsed.type === "pong") return;
+    if (parsed.workspaceId !== workspaceId || activeWorkspaceId !== workspaceId) {
+      return;
+    }
+
+    if (parsed.type === "message.created") {
+      if (Array.isArray(parsed.messages) && parsed.messages.length > 0) {
+        const existingIds = new Set(messages.map((m) => m.id));
+        const incoming = parsed.messages.filter((m) => !existingIds.has(m.id));
+        if (incoming.length > 0) {
+          messages = [...messages, ...incoming];
+        }
+      }
+      if (
+        Array.isArray(parsed.proposedApprovals) &&
+        parsed.proposedApprovals.length > 0
+      ) {
+        const existingAppIds = new Set(pendingApprovals.map((a) => a.id));
+        const incomingApps = parsed.proposedApprovals
+          .filter((a) => !existingAppIds.has(a.id))
+          .map((a) => ({
+            ...a,
+            canReview:
+              a.status === "pending" &&
+              (a.requestedBy === currentUser.id ||
+                currentUser.role === "advisor"),
+          }));
+        if (incomingApps.length > 0) {
+          pendingApprovals = [...incomingApps, ...pendingApprovals];
+          syncWorkspaceSummaryCount(workspaceId, pendingApprovals.length);
+        }
+      }
+      if (parsed.timestamp) {
+        lastPolledAt = parsed.timestamp;
+      }
+      return;
+    }
+
+    if (parsed.type === "approval.updated") {
+      const nextApprovals = pendingApprovals.filter(
+        (a) => a.id !== parsed.approvalId,
+      );
+      if (nextApprovals.length !== pendingApprovals.length) {
+        pendingApprovals = nextApprovals;
+        syncWorkspaceSummaryCount(workspaceId, nextApprovals.length);
+      }
+      return;
+    }
+
+    if (parsed.type === "members.updated") {
+      void pollActiveWorkspace(true);
+    }
+  }
+
+  function scheduleWsReconnect(workspaceId: string) {
+    clearWsReconnectTimer();
+    if (
+      !tabVisible ||
+      activeWorkspaceId !== workspaceId ||
+      activeWorkspace?.scope !== "shared" ||
+      wsReconnectAttempts >= MAX_WS_RECONNECT_ATTEMPTS
+    ) {
+      return;
+    }
+    const delayMs = 5_000 * 2 ** wsReconnectAttempts;
+    wsReconnectAttempts += 1;
+    wsReconnectTimer = setTimeout(() => {
+      wsReconnectTimer = null;
+      if (
+        tabVisible &&
+        activeWorkspaceId === workspaceId &&
+        activeWorkspace?.scope === "shared"
+      ) {
+        connectWorkspaceSocket(workspaceId);
+      }
+    }, delayMs);
+  }
+
+  function connectWorkspaceSocket(workspaceId: string) {
+    disconnectWorkspaceSocket();
+    if (typeof WebSocket === "undefined") {
+      wsSyncMode = "fallback";
+      wsHadFallback = true;
+      startPollingFallback();
+      return;
+    }
+
+    wsSyncMode = "connecting";
+    wsTargetId = workspaceId;
+
+    let socket: WebSocket;
+    try {
+      socket = new WebSocket(buildWorkspaceWebSocketUrl(workspaceId));
+    } catch {
+      wsTargetId = null;
+      wsSyncMode = "fallback";
+      wsHadFallback = true;
+      startPollingFallback();
+      return;
+    }
+
+    wsSocket = socket;
+
+    socket.onopen = () => {
+      if (wsSocket !== socket || activeWorkspaceId !== workspaceId) return;
+      const shouldCatchUp = wsHadFallback;
+      wsSyncMode = "websocket";
+      wsReconnectAttempts = 0;
+      wsHadFallback = false;
+      stopPollingFallback();
+      if (shouldCatchUp) {
+        void pollActiveWorkspace(true);
+      }
+    };
+
+    socket.onmessage = (ev) => {
+      if (wsSocket !== socket || activeWorkspaceId !== workspaceId) return;
+      if (typeof ev.data === "string") {
+        handleWorkspacePushEvent(workspaceId, ev.data);
+      }
+    };
+
+    socket.onerror = () => {
+      if (wsSocket !== socket) return;
+      wsSyncMode = "fallback";
+      wsHadFallback = true;
+      startPollingFallback();
+    };
+
+    socket.onclose = (ev) => {
+      if (wsSocket !== socket) return;
+      wsSocket = null;
+      wsTargetId = null;
+
+      if (ev.code === 4003 || ev.code === 4004) {
+        wsSyncMode = "idle";
+        stopPollingFallback();
+        if (activeWorkspaceId === workspaceId) {
+          detailError =
+            ev.code === 4003
+              ? "この共有ワークスペースから削除されました。"
+              : "このワークスペースは削除されました。";
+          activeWorkspace = null;
+          activeWorkspaceId = null;
+          messages = [];
+          members = [];
+          pendingApprovals = [];
+          void loadWorkspacesList(true);
+        }
+        return;
+      }
+
+      wsSyncMode = "fallback";
+      wsHadFallback = true;
+      startPollingFallback();
+      scheduleWsReconnect(workspaceId);
+    };
+  }
+
+  $effect(() => {
+    const ws = activeWorkspace;
+    const id = activeWorkspaceId;
+    if (id && ws && ws.id === id && ws.scope === "shared") {
+      if (wsTargetId !== id && wsSyncMode === "idle") {
+        connectWorkspaceSocket(id);
+      }
+    } else {
+      disconnectWorkspaceSocket();
+      stopPollingFallback();
     }
   });
 
@@ -698,7 +913,14 @@
   function handleVisibilityChange() {
     tabVisible = document.visibilityState === "visible";
     if (tabVisible && activeWorkspace?.scope === "shared") {
-      void pollActiveWorkspace(false);
+      if (
+        wsSyncMode === "fallback" ||
+        !wsSocket ||
+        (wsSocket.readyState !== 0 && wsSocket.readyState !== 1)
+      ) {
+        void pollActiveWorkspace(false);
+        connectWorkspaceSocket(activeWorkspace.id);
+      }
     }
   }
 
@@ -710,7 +932,8 @@
   });
 
   onDestroy(() => {
-    if (pollTimer) clearInterval(pollTimer);
+    disconnectWorkspaceSocket();
+    stopPollingFallback();
     document.removeEventListener("visibilitychange", handleVisibilityChange);
   });
 </script>
@@ -884,7 +1107,15 @@
             {#if activeWorkspace.scope === "shared"}
               <span>
                 メンバー {members.length} 名 ·
-                {tabVisible ? "軽量自動同期 (20秒)" : "非表示のため同期一時停止"}
+                {#if !tabVisible}
+                  非表示のため同期一時停止
+                {:else if wsSyncMode === "websocket"}
+                  <span class="sync-status sync-ws">リアルタイム同期中 (WebSocket)</span>
+                {:else if wsSyncMode === "connecting"}
+                  <span class="sync-status">WebSocket 接続中...</span>
+                {:else}
+                  <span class="sync-status sync-poll">ポーリング自動同期 (フォールバック)</span>
+                {/if}
               </span>
             {:else}
               <span>個人専用ワークスペース</span>
@@ -1738,6 +1969,18 @@
     display: flex;
     flex-wrap: wrap;
     gap: 6px;
+  }
+
+  .sync-status {
+    font-weight: 600;
+  }
+
+  .sync-ws {
+    color: var(--ok, #16a34a);
+  }
+
+  .sync-poll {
+    color: var(--warn, #d97706);
   }
 
   .ws-header-actions {

@@ -542,8 +542,8 @@ describe("v0.2 Auth, Invites, 4-Tier RBAC, Encrypted PII & Audit Logs", () => {
     expect(actions.has("ai.dlp_blocked")).toBe(true);
   });
 
-  it("rate-limits repeated failed login attempts via KV", async () => {
-    const { env } = createTestEnv();
+  it("rate-limits repeated failed login attempts via Durable Object with zero KV writes", async () => {
+    const { env, kvStore } = createTestEnv();
     let lastStatus = 0;
     for (let i = 0; i < 16; i++) {
       const res = await apiFetch(env, "/api/auth/login", {
@@ -554,5 +554,6 @@ describe("v0.2 Auth, Invites, 4-Tier RBAC, Encrypted PII & Audit Logs", () => {
       lastStatus = res.status;
     }
     expect(lastStatus).toBe(429);
+    expect(kvStore.size).toBe(0);
   });
 });

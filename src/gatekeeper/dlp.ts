@@ -53,15 +53,16 @@ export interface DlpScanResult {
 
 const JP_PHONE_PATTERNS: readonly RegExp[] = [
   // Mobile (070/080/090) & IP phone (050) with optional hyphens/spaces
-  /(?<!\d)0[5789]0[-\s]?\d{4}[-\s]?\d{4}(?!\d)/,
+  /(?<![0-9A-Za-z-])0[5789]0[-\s]?\d{4}[-\s]?\d{4}(?![0-9A-Za-z-])/,
   // Japanese domestic landline (e.g. 03-1234-5678, 045-123-4567, 0120-123-456)
-  /(?<!\d)0\d{1,4}-\d{1,4}-\d{3,4}(?!\d)/,
+  /(?<![0-9A-Za-z-])0\d{1,4}-\d{1,4}-\d{3,4}(?![0-9A-Za-z-])/,
 ];
 
 const EMAIL_PATTERN =
   /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/;
 
-const JP_POSTAL_PATTERN = /(?:〒\s?)?\d{3}-\d{4}(?!\d)/;
+const JP_POSTAL_PATTERN =
+  /(?:〒\s?\d{3}-\d{4}(?!\d)|(?<![0-9A-Za-z-])\d{3}-\d{4}(?![0-9A-Za-z-]))/;
 
 const JP_ADDRESS_PATTERN =
   /(?:北海道|(?:東京|京都|大阪)[都道府県]|[^\s]{2,3}県)[^\s、。]{1,12}[市区町村郡][^\s、。]{1,24}(?:\d+丁目|\d+[-ー番地]\d+)/;
@@ -73,9 +74,13 @@ const DEFAULT_STUDENT_ID_PATTERNS: readonly RegExp[] = [
   /\b(?:[A-Z]{1,2}\d{2}[-]?\d{3,5}|\d{2}[A-Z]\d{3,5})\b/,
 ];
 
+const INVISIBLE_FORMAT_CHARS_RE =
+  /[\u200B-\u200D\u2060\uFEFF\u00AD\p{Cf}]/gu;
+
 function normalizeForNameMatch(text: string): string {
   return text
     .normalize("NFKC")
+    .replace(INVISIBLE_FORMAT_CHARS_RE, "")
     .replace(/[\s\u3000・･\-_.]/g, "")
     .toLowerCase();
 }
@@ -107,7 +112,9 @@ export function scanTextForPii(
   options: DlpScanOptions = {},
 ): DlpScanResult {
   const findings: DlpFinding[] = [];
-  const normalizedInput = input.normalize("NFKC");
+  const normalizedInput = input
+    .normalize("NFKC")
+    .replace(INVISIBLE_FORMAT_CHARS_RE, "");
 
   if (JP_PHONE_PATTERNS.some((re) => re.test(normalizedInput))) {
     findings.push({

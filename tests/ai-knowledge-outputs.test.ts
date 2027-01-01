@@ -1,8 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { app } from "../src/index.js";
 import { hashPassword } from "../src/auth/password.js";
-import { kvKeys } from "../src/db/kv.js";
-import { getUtcDateString } from "../src/ai/quota.js";
+import { consumeAiQuota } from "../src/ai/quota.js";
 import bukatsuConfig from "../bukatsu.config.js";
 import { createTestEnv } from "./helpers/mock-cf.js";
 import type { AppEnv } from "../src/types/env.js";
@@ -295,12 +294,11 @@ describe("v0.3 D1 FTS5 Knowledge Search, Outputs, BYOK Isolation & 4-Layer Gatek
       "PROVIDER_POLICY_VIOLATION",
     );
 
-    // Exhaust Member A's shared daily quota -> shared Workers AI call returns 429
-    const today = getUtcDateString();
-    await env.KV.put(
-      kvKeys.aiUserQuota(memberA.id, today),
-      String(bukatsuConfig.ai.quotas.dailyRequestsPerUser),
-    );
+    // Exhaust Member A's shared daily quota via ClubStateDO -> shared Workers AI call returns 429
+    for (let i = 0; i < bukatsuConfig.ai.quotas.dailyRequestsPerUser; i++) {
+      const consumed = await consumeAiQuota(env.CLUB_STATE_DO, memberA.id);
+      expect(consumed.allowed).toBe(true);
+    }
 
     const quotaExceeded = await apiFetch(
       env,

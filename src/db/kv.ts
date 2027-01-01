@@ -1,16 +1,10 @@
 /**
  * Typed Cloudflare KV key builders for BukatsuOS.
- * Keeps all KV prefixes consistent across auth, rate limiting, and AI quotas.
+ * KV is reserved strictly for low-write session caching (`session:<tokenHash>`).
+ * Quotas, rate-limit counters, and ephemeral tokens live in Durable Objects (`ClubStateDO`).
  */
 export const kvKeys = {
   session: (tokenHash: string) => `session:${tokenHash}`,
-  aiUserQuota: (userId: string, utcDate: string) =>
-    `quota:ai:user:${userId}:${utcDate}`,
-  aiClubQuota: (utcDate: string) => `quota:ai:club:${utcDate}`,
-  rateLimit: (scope: string, key: string, windowId: string) =>
-    `ratelimit:${scope}:${key}:${windowId}`,
-  webauthnChallenge: (challengeId: string) =>
-    `webauthn:challenge:${challengeId}`,
 } as const;
 
 export interface SessionRecord {

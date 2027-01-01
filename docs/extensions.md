@@ -2,7 +2,7 @@
 
 本ドキュメントは、BukatsuOS が「**完全無料・クレカ不要の Cloudflare Free 構成**」をデフォルトに保ちながら、部活の成長や要件に応じて有料サービス・外部無料枠サービス・学内独自ツールを安全に追加できるようにする **ハイブリッド拡張アーキテクチャ** の仕様を定義する。
 
-すべての型定義とレジストリ仕様は `src/extensions/types.ts`、`src/extensions/registry.ts`、および `extensions/` のスターター実装と 100% 一致する。
+すべての型定義とレジストリ仕様は `src/extensions/types.ts`、`src/extensions/registry.ts`、`src/extensions/runtime.ts`、および `extensions/` のアダプタ実装と 100% 一致する。
 
 ---
 
@@ -21,12 +21,12 @@ flowchart LR
 
 | 区分 | 切替・追加方法 | 主なユースケース | 再デプロイ |
 | :--- | :--- | :--- | :---: |
-| **同梱拡張（Bundled Extensions）** | `bukatsu.config.ts` の `extensions.bundled` および管理画面（Admin UI -> D1 `extension_settings`）でランタイム ON/OFF 切替 | GitHub / Google / Discord OAuth、Discord Webhook 通知、Cloudflare R2、Supabase pgvector | 不要（ただし Wrangler Secret / Binding 未設定時は要設定） |
+| **同梱拡張（Bundled Extensions）** | `bukatsu.config.ts` の `extensions.bundled` および Explore / 管理画面（D1 `extension_settings`）でランタイム ON/OFF 切替 | GitHub / Google / Discord OAuth、Discord Webhook 通知（`notify-discord-webhook`）、Cloudflare R2、Supabase pgvector | 不要（ただし Wrangler Secret / Binding 未設定時は要設定） |
 | **カスタム拡張（Custom Extensions）** | 部活の Fork リポジトリ内の `extensions/` ディレクトリに TypeScript アダプタを追加し、`ExtensionRegistry` へ登録して `wrangler deploy` | 学内 SSO、独自ローカル LLM、外部 MCP サーバー、部活固有の通知・ストレージ連携 | 必要 |
 
 > [!IMPORTANT]
-> **動的コード実行（Dynamic Workers / `eval`）を使わない理由**
-> Cloudflare Workers Free 枠の制約およびセキュリティ上の理由から、管理画面からの任意コードアップロードやランタイム `eval` は行わない。同梱拡張は事前ビルド済みアダプタのフラグ切替、カスタム拡張は Git + TypeScript 型チェックを通した安全な再デプロイで提供する。
+> **動的コード実行（Dynamic Workers / `eval`）を使わない理由と Durable Objects の前提**
+> Cloudflare Workers Free 枠の制約およびセキュリティ上の理由から、管理画面からの任意コードアップロードやランタイム `eval`（Dynamic Workers）は行わない。一方、**SQLite ベース Durable Objects は Workers Free プラン（クレカ不要）に含まれる**ため、通知配信の永続リトライキュー（`NotificationQueueDO` + `alarm()`）はデフォルト構成のコア基盤として利用できる。同梱拡張は事前ビルド済みアダプタのフラグ切替、カスタム拡張は Git + TypeScript 型チェックを通した安全な再デプロイで提供する。
 
 ---
 
@@ -177,9 +177,9 @@ export interface SearchAdapter extends ExtensionMeta {
 }
 ```
 
-### 2.6 `NotificationAdapter` (`kind: "notification"`)
+### 2.6 `NotificationAdapter` (`kind: "notification"`) とコア配信リトライ基盤
 
-Gatekeeper の承認依頼、GitHub マイルストーン更新、部内お知らせを Discord / Slack / メール等へ通知する。**`NotificationPayload` には生の PII を絶対に含めない**。
+Gatekeeper の承認依頼、GitHub マイルストーン更新、部内お知らせを Discord / Slack / メール等へ通知する。**`NotificationPayload` には生の PII を絶対に含めない**（送信前に `src/notifications/dispatcher.ts` が Fail-Closed DLP チェックを実行し、アダプタ側でも二重検査する）。
 
 ```ts
 export interface NotificationPayload {
@@ -202,6 +202,8 @@ export interface NotificationAdapter extends ExtensionMeta {
   ): Promise<void>;
 }
 ```
+
+- **インターフェース非破壊 + DO 共通リトライ (`NotificationQueueDO`)**: `NotificationAdapter` の `send(payload, env)` 契約は変更せず、リトライ・冪等性管理・失敗履歴はコアの `src/notifications/dispatcher.ts` と `NotificationQueueDO`（`src/do/notification-queue.ts`、DO SQLite + `alarm()`）が共通で担うため、すべての通知アダプタが自動的にリトライ恩恵を受けられる。
 
 ### 2.7 `ExternalMcpAdapter` (`kind: "mcp"`)
 
@@ -244,16 +246,43 @@ export interface ExternalMcpAdapter extends ExtensionMeta {
 
 ---
 
-## 4. 同梱スターター拡張アダプタ例（`extensions/`）
+## 4. 同梱拡張アダプタ（`extensions/`）と Discord Webhook 通知実装
 
-リポジトリの `extensions/` には以下の 4 つのスターター実装が含まれている（いずれもデフォルトでは無効）。
+リポジトリの `extensions/` には以下の 4 つの同梱アダプタが含まれている（いずれも `bukatsu.config.ts` の `extensions.bundled` ではデフォルト `false`）。
 
 | ファイル | 拡張 ID | 種別 | 必要シークレット / バインディング | 備考 |
 | :--- | :--- | :--- | :--- | :--- |
+| `extensions/notify-discord.ts` | `notify-discord-webhook` | `notification` | `DISCORD_WEBHOOK_URL` | **本実装済み**。Discord Incoming Webhook へ非 PII の Embed 通知を送信（URL 厳格検証・DLP・`NotificationQueueDO` リトライ対応） |
 | `extensions/storage-r2.ts` | `storage-r2` | `storage` | `wrangler.jsonc` に R2 バインディング `MEDIA_BUCKET` | R2 は Cloudflare 側で決済手段登録が必要なためデフォルト無効 |
 | `extensions/search-supabase.ts` | `search-supabase-pgvector` | `search` | `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` | 外部無料枠 Supabase プロジェクトの `search_club_knowledge` RPC を呼び出し |
 | `extensions/auth-oauth.ts` | `auth-github-oauth`（および `createOAuthExtensionStub` で `google` / `discord` 生成可） | `auth` | `GITHUB_OAUTH_CLIENT_ID`, `GITHUB_OAUTH_CLIENT_SECRET` 等 | `auth.inviteOnly` と組み合わせて既存部員アカウントへ安全に紐づけ |
-| `extensions/notify-discord.ts` | `notify-discord-webhook` | `notification` | `DISCORD_WEBHOOK_URL` | 進捗・承認通知を Discord Embed で送信（PII 送信厳禁） |
+
+### 4.1 Discord Webhook 通知（`extensions/notify-discord.ts`）の仕様とセットアップ
+
+1. **有効化とシークレット登録**:
+   - `bukatsu.config.ts` の `extensions.bundled["notify-discord-webhook"]` を `true` に設定するか、デプロイ後に顧問（`advisor`）が Explore 画面（`PATCH /api/extensions/notify-discord-webhook`）から有効化する。
+   - 送信先チャンネルの Incoming Webhook URL を Wrangler Secret として登録する（コードや `wrangler.jsonc` には記載しない）：
+     ```bash
+     npx wrangler secret put DISCORD_WEBHOOK_URL
+     ```
+2. **Webhook URL 厳格検証（`validateDiscordWebhookUrl`）と HTTP 安全性**:
+   - `https:` スキームかつホスト名が `discord.com` / `discordapp.com` / `ptb.discord.com` / `canary.discord.com` のいずれかであり、パスが `/api/webhooks/<数字ID>/<トークン>` に一致する URL のみ許可する（認証情報・ポート番号・クエリ・フラグメント・非 HTTPS・任意 URL は即座に非リトライ失敗として拒否）。
+   - Web 標準 `fetch` のみを使用し、`redirect: "manual"` および 10 秒タイムアウト（`AbortSignal.timeout(10_000)`）を強制する。
+   - Embed は `allowed_mentions: { parse: [] }` を指定して `@everyone` 等を無効化し、タイトル（256 文字）・本文（4096 文字）・metadata フィールド（最大 10 件）の長さ上限を適用する。エラーメッセージや SQLite 保存文字列からは `redactDiscordWebhookUrl` により Webhook URL／トークンを `[REDACTED_DISCORD_WEBHOOK]` にマスクする。
+3. **送信前 DLP ガード（Fail-Closed）**:
+   - キュー投入前および手動再送前に `src/notifications/dispatcher.ts` / `src/routes/extensions.ts` が `runFailClosedDlpCheck`（D1 登録済み暗号化実名照合を含む）を実行し、ブロック時は `ai.dlp_blocked` 監査ログを記録して送信を中止する。
+   - さらに `extensions/notify-discord.ts` 内でも `scanTextForPii` により `title` / `body` / `url` / `metadata` の全キー・値を再検査する二重防御を行う。
+4. **DO + `alarm()` による冪等配信・リトライ・配信失敗管理（`NotificationQueueDO`）**:
+   - **冪等性キー重複排除**: `notification_deliveries.idempotency_key` の `UNIQUE` 制約により同一通知（例: `gatekeeper.approval_requested:<approvalId>`）の二重送信を防止する。
+   - **クラッシュセーフな初期リース**: 外部 `fetch` 実行前に DO SQLite へ `'retrying'` 状態と初期リカバリリース（+60 秒、`setAlarm`）を書き込んでから初回送信を試行する。
+   - **リトライ戦略**: HTTP `429`（`Retry-After` ヘッダおよび Discord JSON `retry_after` を尊重、1 秒〜1 時間にクランプ）、`5xx`、ネットワーク障害は `attempt_count < max_attempts`（デフォルト 5 回）の間 `status = 'retrying'` として指数バックオフ（30 秒 × `2^(attempt-1)`、上限 30 分）で `ctx.storage.setAlarm()` に再スケジュールする（1 回の `alarm()` あたり最大 10 件の有界バッチ処理）。
+   - **永続失敗（`failed` /「配信失敗」）と手動再送**: 非リトライ対象（`400`/`401`/`403`/`404`・`3xx` リダイレクト・DLP ブロック・URL 不正・シークレット未設定）または最大試行回数到達後は `status = 'failed'` として記録する。
+5. **API と Explore UI での管理（`src/routes/extensions.ts` / `web/src/components/ExploreView.svelte`）**:
+   - `GET /api/extensions`: 同梱拡張一覧、有効状態、不足シークレット名（値は返さない）、失敗通知件数（`failedDeliveryCount`）を返却。
+   - `PATCH /api/extensions/:id`（`advisor` 専用）: 拡張の有効／無効を D1 `extension_settings` へ保存。
+   - `GET /api/extensions/notifications/deliveries`（`advisor` / `officer`）: DO SQLite から配信履歴を取得し、Explore 画面で「**配信失敗**」（`failed`）ステータスやエラー概要を確認可能。
+   - `POST /api/extensions/notifications/deliveries/:id/retry`（`advisor` 専用）: `failed` 状態のレコードのみ手動再送を許可（他状態や拡張無効時は `409`、再送前にも Fail-Closed DLP を再実行）。
+   - `POST /api/extensions/notifications/test`（`advisor` 専用）: 非 PII のテスト通知を送信して疎通確認する。
 
 ---
 
