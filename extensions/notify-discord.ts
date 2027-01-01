@@ -1,6 +1,7 @@
 import type {
   NotificationAdapter,
   NotificationPayload,
+  ScopedExtensionEnv,
 } from "../src/extensions/types.js";
 
 /**
@@ -17,7 +18,7 @@ export const discordNotificationExtension: NotificationAdapter = {
   bundled: true,
   requiredSecrets: ["DISCORD_WEBHOOK_URL"],
 
-  async send(payload: NotificationPayload, env: Record<string, unknown>) {
+  async send(payload: NotificationPayload, env: ScopedExtensionEnv) {
     const webhookUrl = env.DISCORD_WEBHOOK_URL;
     if (typeof webhookUrl !== "string" || !webhookUrl.startsWith("https://")) {
       throw new Error(

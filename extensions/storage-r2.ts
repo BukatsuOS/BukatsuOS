@@ -1,4 +1,8 @@
-import type { StorageAdapter, StorageObject } from "../src/extensions/types.js";
+import type {
+  ScopedExtensionEnv,
+  StorageAdapter,
+  StorageObject,
+} from "../src/extensions/types.js";
 
 /**
  * Optional Cloudflare R2 storage adapter stub.
@@ -12,9 +16,10 @@ export const r2StorageExtension: StorageAdapter = {
   version: "0.1.0",
   description: "Stores club attachments and output assets in Cloudflare R2.",
   bundled: true,
+  requiredBindings: ["MEDIA_BUCKET"],
   externalRequirements: ["Cloudflare R2 bucket binding (MEDIA_BUCKET)"],
 
-  async put(object: StorageObject, env: Record<string, unknown>) {
+  async put(object: StorageObject, env: ScopedExtensionEnv) {
     const bucket = env.MEDIA_BUCKET as
       | {
           put: (
@@ -35,7 +40,7 @@ export const r2StorageExtension: StorageAdapter = {
     return { key: object.key };
   },
 
-  async get(key: string, env: Record<string, unknown>) {
+  async get(key: string, env: ScopedExtensionEnv) {
     const bucket = env.MEDIA_BUCKET as
       | {
           get: (key: string) => Promise<{
@@ -56,7 +61,7 @@ export const r2StorageExtension: StorageAdapter = {
     };
   },
 
-  async delete(key: string, env: Record<string, unknown>) {
+  async delete(key: string, env: ScopedExtensionEnv) {
     const bucket = env.MEDIA_BUCKET as
       | { delete: (key: string) => Promise<void> }
       | undefined;

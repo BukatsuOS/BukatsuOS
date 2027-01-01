@@ -9,11 +9,13 @@ When a school club wants optional integrations (R2 object storage, Supabase pgve
 1. **Bundled extensions**: Toggled via `bukatsu.config.ts` (`extensions.bundled`) and D1 `extension_settings` (Admin UI).
 2. **Custom extensions**: Added as TypeScript modules in `extensions/`, registered in your club's fork, and deployed with `wrangler deploy`.
 
-## Security Rules for Extensions
+## Security Rules & Enforced Isolation for Extensions
 
-- **Never** query `member_pii_fields` or bypass `src/gatekeeper/` DLP/policy checks.
-- **Never** hardcode API keys or webhook URLs — read them from Wrangler Secrets via `env`.
+- **Enforced `ScopedExtensionEnv` isolation** (`src/extensions/scoped-env.ts`): Extensions never receive the raw Worker `AppEnv`. Declare only the exact secret/binding names you need in `requiredSecrets` and `requiredBindings`; `ExtensionRegistry.register()` rejects forbidden core keys (`DB`, `KV`, `AI`, `ASSETS`, `PII_MASTER_KEY`, `SESSION_SECRET`, `GITHUB_APP_PRIVATE_KEY`, `GITHUB_WEBHOOK_SECRET`, `APP_ENV`, prototype keys, and `*PII*` / `*SESSION*` / `*MASTER_KEY*` patterns) and passes a frozen null-prototype `ScopedExtensionEnv`.
+- **Inbound validation, DLP & untrusted provenance** (`src/extensions/inbound.ts`): All external search hits and MCP tool results pass through schema/size/depth/count limits, `maxSensitivity` filtering, inbound DLP (regex + `NameGuard` real-name redaction/blocking), `trust: "untrusted_external"` provenance tagging, and `<untrusted_external_data>` delimiter framing with breakout escaping. Sessions that ingest `untrusted_external` data always require Gatekeeper approval for write/side-effect tools (`src/gatekeeper/tools.ts`).
+- **Never** hardcode API keys or webhook URLs — read them from Wrangler Secrets via `ScopedExtensionEnv`.
 - Keep dependencies tiny to stay well under the Cloudflare Workers Free **3 MB compressed bundle** and **10 ms CPU/request** limits.
+- **Mid-term roadmap (community extensions)**: Before accepting untrusted third-party/community-distributed extensions, BukatsuOS will isolate each extension in its own Cloudflare Worker connected over Service Binding RPC with SQLite-backed Durable Objects (available on Workers Free) so no core bindings share an isolate.
 
 ## Included Starter Stubs
 

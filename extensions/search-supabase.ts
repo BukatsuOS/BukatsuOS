@@ -1,4 +1,8 @@
-import type { SearchAdapter, SearchHit } from "../src/extensions/types.js";
+import type {
+  ScopedExtensionEnv,
+  SearchAdapter,
+  SearchHit,
+} from "../src/extensions/types.js";
 
 /**
  * Optional Supabase pgvector semantic search adapter stub.
@@ -15,7 +19,17 @@ export const supabaseSearchExtension: SearchAdapter = {
   requiredSecrets: ["SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY"],
   externalRequirements: ["Supabase Free Tier project with pgvector RPC"],
 
-  async searchKnowledge({ query, limit, maxSensitivity, env }): Promise<SearchHit[]> {
+  async searchKnowledge({
+    query,
+    limit,
+    maxSensitivity,
+    env,
+  }: {
+    query: string;
+    limit: number;
+    maxSensitivity: "public" | "internal_club";
+    env: ScopedExtensionEnv;
+  }): Promise<SearchHit[]> {
     const baseUrl = env.SUPABASE_URL;
     const apiKey = env.SUPABASE_SERVICE_ROLE_KEY;
     if (typeof baseUrl !== "string" || typeof apiKey !== "string") {

@@ -1,4 +1,7 @@
 import type { AiDataPolicy, ContextSensitivity } from "../config/types.js";
+import type { ScopedExtensionEnv } from "./scoped-env.js";
+
+export type { ScopedExtensionEnv } from "./scoped-env.js";
 
 export type ExtensionKind =
   | "ai"
@@ -18,6 +21,8 @@ export interface ExtensionMeta {
   bundled?: boolean;
   /** Required Wrangler secrets (names only, never values) */
   requiredSecrets?: readonly string[];
+  /** Required non-core Cloudflare bindings (e.g., MEDIA_BUCKET for R2) */
+  requiredBindings?: readonly string[];
   /** Optional paid Cloudflare / external services required */
   externalRequirements?: readonly string[];
 }
@@ -47,7 +52,7 @@ export interface AIProviderAdapter extends ExtensionMeta {
   dataPolicy: AiDataPolicy;
   complete(
     req: AiCompletionRequest,
-    env: Record<string, unknown>,
+    env: ScopedExtensionEnv,
   ): Promise<AiCompletionResponse>;
 }
 
@@ -63,12 +68,12 @@ export interface AuthProviderAdapter extends ExtensionMeta {
   getAuthorizationUrl(params: {
     state: string;
     redirectUri: string;
-    env: Record<string, unknown>;
+    env: ScopedExtensionEnv;
   }): Promise<string>;
   exchangeCode(params: {
     code: string;
     redirectUri: string;
-    env: Record<string, unknown>;
+    env: ScopedExtensionEnv;
   }): Promise<OAuthUserIdentity>;
 }
 
@@ -83,13 +88,13 @@ export interface StorageAdapter extends ExtensionMeta {
   kind: "storage";
   put(
     object: StorageObject,
-    env: Record<string, unknown>,
+    env: ScopedExtensionEnv,
   ): Promise<{ key: string }>;
   get(
     key: string,
-    env: Record<string, unknown>,
+    env: ScopedExtensionEnv,
   ): Promise<StorageObject | null>;
-  delete(key: string, env: Record<string, unknown>): Promise<void>;
+  delete(key: string, env: ScopedExtensionEnv): Promise<void>;
 }
 
 export interface SearchHit {
@@ -111,7 +116,7 @@ export interface SearchAdapter extends ExtensionMeta {
     query: string;
     limit: number;
     maxSensitivity: ContextSensitivity;
-    env: Record<string, unknown>;
+    env: ScopedExtensionEnv;
   }): Promise<SearchHit[]>;
 }
 
@@ -128,7 +133,7 @@ export interface NotificationAdapter extends ExtensionMeta {
   kind: "notification";
   send(
     payload: NotificationPayload,
-    env: Record<string, unknown>,
+    env: ScopedExtensionEnv,
   ): Promise<void>;
 }
 
@@ -141,11 +146,11 @@ export interface ExternalMcpToolDef {
 export interface ExternalMcpAdapter extends ExtensionMeta {
   kind: "mcp";
   /** External MCP adapters inherit Layer 2 DLP & Layer 3 provider-policy checks */
-  listTools(env: Record<string, unknown>): Promise<ExternalMcpToolDef[]>;
+  listTools(env: ScopedExtensionEnv): Promise<ExternalMcpToolDef[]>;
   callTool(
     toolName: string,
     args: Record<string, unknown>,
-    env: Record<string, unknown>,
+    env: ScopedExtensionEnv,
   ): Promise<unknown>;
 }
 

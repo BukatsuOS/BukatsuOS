@@ -11,9 +11,10 @@ BukatsuOS は以下のリスクを構造的に防ぐことを必須要件とす�
 1. **AI プロンプト経由の個人情報漏洩**: 部員が誤って他の部員の本名・電話番号・学籍番号・住所を AI チャットに貼り付けて外部 LLM へ送信してしまう事故。
 2. **部員間の非公開個人情報閲覧（横方向権限昇格）**: 一般部員が他の部員の本名・保護者連絡先・緊急連絡先を閲覧できてしまうリスク、および DLP エラーメッセージから他人の本名を推測できるオラクル攻撃。
 3. **部内機密の外部 AI 学習利用**: 無料枠の外部 AI プロバイダ（入力データを学習利用する規約の API）へ部内ナレッジやプライベート GitHub リポジトリの情報が送信される事故。
-4. **プロンプトインジェクションによる破壊的操作**: AI が不正な指示を受けて、承認なしにナレッジを書き換えたり GitHub リポジトリへ書き込んだりするリスク。
+4. **プロンプトインジェクション（直接・間接）による破壊的操作**: AI がユーザー入力や外部拡張（検索・MCP 等）から取得した不正な指示を受けて、承認なしにナレッジを書き換えたり外部ツールを実行したりするリスク。
 5. **未認証セットアップ画面の乗っ取り**: デプロイ直後の公開 URL に第三者がアクセスして管理者アカウントを作成してしまう事故（`bukatsu.config.ts` + `npm run setup` CLI により根絶）。
 6. **データベース漏洩時の平文 PII 露出**: D1 バックアップや SQL エクスポートから個人情報が平文で読み取られるリスク。
+7. **拡張アダプタ経由の権限逸脱・インバウンド PII 混入**: 拡張アダプタがコアの `DB` / `KV` / `PII_MASTER_KEY` へアクセスしたり、外部検索・MCP 応答に混入した PII や悪意あるプロンプトが未検査のまま AI コンテキストへ流入したりするリスク。
 
 ---
 
@@ -217,6 +218,17 @@ stateDiagram-v2
 > [!NOTE]
 > **実行時の DLP 再検査**
 > 承認から実行までの間に内容が編集された場合や、AI が生成したテキストに意図せず個人情報パターンが混入した場合に備え、`approved` 遷移・D1 書き込み実行の直前にも Layer 2 DLP チェックを再実行する。
+
+### 5.1 拡張分離（`ScopedExtensionEnv`）とインバウンド外部データ防御
+
+外部サービスと連携する拡張（`extensions/`）に対しても、Gatekeeper と一体の多層防御を適用する。
+
+- **最小権限 env 分離（`src/extensions/scoped-env.ts`）**: 拡張へは `createScopedExtensionEnv()` で生成した null プロトタイプ・凍結済み `ScopedExtensionEnv` のみを渡す。`requiredSecrets` / `requiredBindings` による許可リストと、`DB`, `KV`, `AI`, `ASSETS`, `PII_MASTER_KEY`, `SESSION_SECRET`, `GITHUB_APP_PRIVATE_KEY`, `GITHUB_WEBHOOK_SECRET`, `APP_ENV` 等を遮断するハード拒否リストを `ExtensionRegistry.register()` 時点で強制する。
+- **インバウンド検証・DLP・来歴タグ付け（`src/extensions/inbound.ts`）**: 外部検索結果（`sanitizeExternalSearchHits`）および外部 MCP 応答（`sanitizeExternalMcpResult`）に対して、スキーマ・サイズ・深度・要素数制限、`maxSensitivity === "public"` 時の `internal_club` 除外、およびインバウンド DLP（正規表現 + `NameGuard` 実名照合による伏せ字化または非漏洩ブロック）を適用し、`sourceExtensionId` と `trust: "untrusted_external"` の来歴メタデータを付与する。
+- **間接プロンプトインジェクション対策**:
+  1. `formatUntrustedExternalContext()` が外部データを `<untrusted_external_data source="..." trust="untrusted_external">...</untrusted_external_data>` で明示的に囲み、内部の閉じ／開きタグをエスケープしてデリミタ脱出を防ぐ。
+  2. `src/gatekeeper/tools.ts` の `evaluateToolApprovalRequirement()` / `requiresExternalToolApproval()` により、`untrusted_external` データを取り込んだセッション・リクエストでは、すべての書き込み／副作用ツールが自動実行不可となり、必ず Gatekeeper 人間承認を要求する。
+- **中期アーキテクチャ方針**: コミュニティ配布拡張を受け入れる前に、拡張ごとの独立 Worker + Service Binding RPC + SQLite-backed Durable Objects（Workers Free 枠利用可）によるプロセス外分離へ移行する（詳細は [docs/extensions.md](./extensions.md)）。
 
 ---
 

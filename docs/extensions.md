@@ -2,7 +2,7 @@
 
 本ドキュメントは、BukatsuOS が「**完全無料・クレカ不要の Cloudflare Free 構成**」をデフォルトに保ちながら、部活の成長や要件に応じて有料サービス・外部無料枠サービス・学内独自ツールを安全に追加できるようにする **ハイブリッド拡張アーキテクチャ** の仕様を定義する。
 
-すべての型定義とレジストリ仕様は `src/extensions/types.ts`、`src/extensions/registry.ts`、および `extensions/` のスターター実装と 100% 一致する。
+すべての型定義とレジストリ仕様は `src/extensions/types.ts`、`src/extensions/scoped-env.ts`、`src/extensions/inbound.ts`、`src/extensions/registry.ts`、および `extensions/` のスターター実装と 100% 一致する。
 
 ---
 
@@ -55,6 +55,8 @@ export interface ExtensionMeta {
   bundled?: boolean;
   /** Required Wrangler secrets (names only, never values) */
   requiredSecrets?: readonly string[];
+  /** Required non-core Worker bindings (e.g., R2 bucket binding such as MEDIA_BUCKET) */
+  requiredBindings?: readonly string[];
   /** Optional paid Cloudflare / external services required */
   externalRequirements?: readonly string[];
 }
@@ -90,7 +92,7 @@ export interface AIProviderAdapter extends ExtensionMeta {
   dataPolicy: AiDataPolicy;
   complete(
     req: AiCompletionRequest,
-    env: Record<string, unknown>,
+    env: ScopedExtensionEnv,
   ): Promise<AiCompletionResponse>;
 }
 ```
@@ -112,12 +114,12 @@ export interface AuthProviderAdapter extends ExtensionMeta {
   getAuthorizationUrl(params: {
     state: string;
     redirectUri: string;
-    env: Record<string, unknown>;
+    env: ScopedExtensionEnv;
   }): Promise<string>;
   exchangeCode(params: {
     code: string;
     redirectUri: string;
-    env: Record<string, unknown>;
+    env: ScopedExtensionEnv;
   }): Promise<OAuthUserIdentity>;
 }
 ```
@@ -138,13 +140,13 @@ export interface StorageAdapter extends ExtensionMeta {
   kind: "storage";
   put(
     object: StorageObject,
-    env: Record<string, unknown>,
+    env: ScopedExtensionEnv,
   ): Promise<{ key: string }>;
   get(
     key: string,
-    env: Record<string, unknown>,
+    env: ScopedExtensionEnv,
   ): Promise<StorageObject | null>;
-  delete(key: string, env: Record<string, unknown>): Promise<void>;
+  delete(key: string, env: ScopedExtensionEnv): Promise<void>;
 }
 ```
 
@@ -172,7 +174,7 @@ export interface SearchAdapter extends ExtensionMeta {
     query: string;
     limit: number;
     maxSensitivity: ContextSensitivity;
-    env: Record<string, unknown>;
+    env: ScopedExtensionEnv;
   }): Promise<SearchHit[]>;
 }
 ```
@@ -198,7 +200,7 @@ export interface NotificationAdapter extends ExtensionMeta {
   kind: "notification";
   send(
     payload: NotificationPayload,
-    env: Record<string, unknown>,
+    env: ScopedExtensionEnv,
   ): Promise<void>;
 }
 ```
@@ -217,11 +219,11 @@ export interface ExternalMcpToolDef {
 export interface ExternalMcpAdapter extends ExtensionMeta {
   kind: "mcp";
   /** External MCP adapters inherit Layer 2 DLP & Layer 3 provider-policy checks */
-  listTools(env: Record<string, unknown>): Promise<ExternalMcpToolDef[]>;
+  listTools(env: ScopedExtensionEnv): Promise<ExternalMcpToolDef[]>;
   callTool(
     toolName: string,
     args: Record<string, unknown>,
-    env: Record<string, unknown>,
+    env: ScopedExtensionEnv,
   ): Promise<unknown>;
 }
 ```
@@ -234,9 +236,10 @@ export interface ExternalMcpAdapter extends ExtensionMeta {
 
 - **グローバル可変状態の禁止**: 拡張の有効／無効状態（ON/OFF）はレジストリ内部に書き換えて保持せず、リクエストごとに `bukatsu.config.ts` の `extensions.bundled` および D1 `extension_settings` テーブルから読み取って `registry.listByKind(kind, enabledFlags)` へ渡す。
 - **主なメソッド**:
-  - `register(extension)` / `createExtensionRegistry(initial)`（重複 ID は起動時に例外で検知）
+  - `register(extension)` / `createExtensionRegistry(initial)`（重複 ID や禁止 env キー宣言は登録時に `ExtensionSecurityError` で即座に検知）
   - `get(id)` / `listAll()` / `listByKind(kind, enabledFlags?)`
   - 型安全な種別アクセサ: `getAiProvider(id)`, `getAuthProvider(id)`, `getStorage(id)`, `getSearch(id)`, `getNotification(id)`, `getMcp(id)`
+  - スコープ済み安全実行ヘルパ: `buildScopedEnv(id, fullEnv)`, `runAiComplete`, `runAuthGetAuthorizationUrl`, `runAuthExchangeCode`, `runStoragePut` / `Get` / `Delete`, `runNotificationSend`, `runMcpListTools`、およびインバウンド検証・DLP・来歴タグ付けを自動適用する `runSearchKnowledge`（`InboundEnvelope<SearchHit[]>` 返却）と `runMcpCallTool`（`InboundEnvelope<unknown>` 返却）
 - **有効化優先順位**:
   1. D1 `extension_settings` に該当 `extension_id` のレコードがある場合はその `enabled` を採用（顧問が Admin UI で切替可能）。
   2. D1 に未設定の場合は `bukatsu.config.ts` の `extensions.bundled[id]` をデフォルト値として採用。
@@ -266,9 +269,37 @@ export interface ExternalMcpAdapter extends ExtensionMeta {
 3. `bukatsu.config.ts` の `extensions.custom` に識別子を追加し、アプリの `createExtensionRegistry([...])` へ登録する。
 4. `npm run typecheck && npm run test && npm run build` で型エラーおよび圧縮バンドルサイズ（3 MB 上限、目標 1 MB 未満）を確認してから `wrangler deploy` する。
 
-### 5.2 拡張が必ず遵守すべきセキュリティ規約
+### 5.2 強制される分離境界（`ScopedExtensionEnv` とインバウンド検証パイプライン）
 
-1. **PII テーブルへのアクセス禁止**: 拡張から `member_pii_fields`、`pii_categories`、`pii_category_grants`、`user_ai_keys` へ直接クエリしてはならない。
-2. **Gatekeeper の迂回禁止**: AI・検索・MCP 拡張は必ず `src/gatekeeper/` の Layer 2 DLP と Layer 3 データポリシー検証の配下で実行する。
-3. **シークレットのハードコード禁止**: API キー・Webhook URL・OAuth Client Secret は必ず `env`（Wrangler Secret）から取得する。
+BukatsuOS は拡張を単なる規約頼みにせず、以下のコードレベル防御を強制する。
+
+#### 1. `ScopedExtensionEnv` による最小権限 env 分離（`src/extensions/scoped-env.ts`）
+- 拡張アダプタへは Worker の生 `AppEnv` を**絶対に渡さない**。`createScopedExtensionEnv(extension, fullEnv)` により、各拡張が `requiredSecrets` / `requiredBindings` に明示宣言したキーのみを含む **null プロトタイプかつ `Object.freeze` 済みの `ScopedExtensionEnv`** だけが渡される。
+- **ハード拒否リスト（`FORBIDDEN_EXTENSION_ENV_KEYS`）**: `DB`, `KV`, `AI`, `ASSETS`, `PII_MASTER_KEY`, `SESSION_SECRET`, `GITHUB_APP_PRIVATE_KEY`, `GITHUB_WEBHOOK_SECRET`, `APP_ENV`、および `PII` / `SESSION` / `MASTER_KEY` パターン・プロトタイプ汚染キー（`__proto__`, `constructor`, `prototype`）は、大文字小文字を問わず宣言自体を拒否する。
+- `ExtensionRegistry.register()` は登録時に `assertSafeExtensionDeclarations()` を実行し、禁止キーを宣言した拡張を `ExtensionSecurityError` で即座に拒否する。
+
+#### 2. インバウンド検証・DLP・来歴タグ付け（`src/extensions/inbound.ts`）
+- 外部検索アダプタ（`SearchAdapter`）や外部 MCP アダプタ（`ExternalMcpAdapter`）が返却するデータはすべて**信頼できない外部データ（`trust: "untrusted_external"`）**として扱う。
+- **`sanitizeExternalSearchHits()`**: スキーマ検証（必須文字列・有限 `score`・有効 `sensitivity`）、件数・文字列長・総バイト数上限の強制、`maxSensitivity === "public"` 時の `internal_club` ヒット強制除外、およびインバウンド DLP（正規表現 + `NameGuard` 登録実名照合による伏せ字化またはブロック）を実施し、`InboundEnvelope<SearchHit[]>`（`sourceExtensionId`, `trust: "untrusted_external"`, `fetchedAt`, `dlpAction`, `dlpFindingsCount`）を返す。
+- **`sanitizeExternalMcpResult()`**: JSON シリアライズ可能性検証（循環参照・関数・`BigInt`・非有限数値の拒否）、最大ネスト深度・配列要素数・オブジェクトキー数・文字列長・総バイト数制限、プロトタイプ汚染キー除去、および全文字列リーフへの再帰的インバウンド DLP を実施し、`InboundEnvelope<unknown>` を返す。
+- **`formatUntrustedExternalContext()`**: 外部データを明示的な区切りタグ（`<untrusted_external_data source="..." trust="untrusted_external">...</untrusted_external_data>`）と中立的なデータ扱い指示でラップし、ペイロード内の埋め込みタグ（大小文字・空白変形を含む）をエスケープしてデリミタ脱出（間接プロンプトインジェクション）を防ぐ。
+- **Gatekeeper 承認強制（`src/gatekeeper/tools.ts`）**: セッション／リクエストに `untrusted_external` データが取り込まれている場合、`evaluateToolApprovalRequirement()` / `requiresExternalToolApproval()` により、あらゆる書き込み・副作用ツールは自動実行を禁止され、必ず人間の Gatekeeper 承認を要求する。
+
+### 5.3 拡張が必ず遵守すべきセキュリティ規約
+
+1. **PII テーブルへのアクセス禁止**: 拡張から `member_pii_fields`、`pii_categories`、`pii_category_grants`、`user_ai_keys` へ直接クエリしてはならない（`DB`・`PII_MASTER_KEY` は `ScopedExtensionEnv` で構造的に遮断済み）。
+2. **Gatekeeper の迂回禁止**: AI・検索・MCP 拡張は必ず `src/gatekeeper/` の Layer 2 DLP、Layer 3 データポリシー検証、および `src/extensions/inbound.ts` のインバウンド検証配下で実行する。
+3. **シークレットのハードコード禁止**: API キー・Webhook URL・OAuth Client Secret は必ず `requiredSecrets` に宣言し、`ScopedExtensionEnv` 経由で取得する。
 4. **Workers Free リソース制約の遵守**: 重い npm パッケージ（巨大 SDK や Node 依存ライブラリ）を避け、標準 `fetch` と Web Crypto API を用いてバンドルサイズと 10ms CPU 時間を圧迫しないようにする。
+
+---
+
+## 6. 中期アーキテクチャ方針（コミュニティ配布拡張への備え）
+
+現在のインプロセス `ScopedExtensionEnv` 分離は、部活の Fork リポジトリ内で顧問・幹部がコードレビューしてデプロイする **First-party / Fork カスタム拡張** を対象とした最小権限・多層防御である。
+
+将来的に第三者が配布するコミュニティ拡張を受け入れる段階では、同一 Isolate 内のプロセス境界を超えた完全分離として以下の **Cloudflare Workers ネイティブ分離アーキテクチャ** へ移行する方針とする:
+
+- **拡張ごとの独立 Worker（Separate Worker per Extension）**: 各拡張をコア Worker とは別の Cloudflare Worker としてデプロイし、メモリ・グローバルスコープ・環境バインディングを V8 Isolate レベルで完全分離する。
+- **Service Binding RPC による型安全呼び出し**: コア Worker と拡張 Worker 間は Cloudflare Service Bindings（RPC）で接続し、D1 / KV / `PII_MASTER_KEY` 等のコアバインディングは拡張 Worker へ一切バインドしない。
+- **SQLite-backed Durable Objects（Workers Free 枠利用可）**: 拡張固有の状態管理やレート制御・監査キューが必要な場合も、コア D1 を共有せず Workers Free 枠で利用可能な SQLite-backed Durable Objects で分離保持する。

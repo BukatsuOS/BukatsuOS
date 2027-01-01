@@ -117,6 +117,26 @@ export const GATEKEEPER_TOOL_CATALOG: readonly GatekeeperToolDescriptor[] =
     },
   ]);
 
+export interface ToolExecutionTrustContext {
+  /**
+   * True when the current AI session/request has ingested data tagged
+   * `trust: "untrusted_external"` (e.g., from external search or MCP adapters).
+   */
+  hasUntrustedExternalData?: boolean;
+  /** Optional provenance records attached to the current session/request */
+  externalProvenance?: readonly { trust: "untrusted_external" }[];
+}
+
+export interface ToolApprovalEvaluation {
+  requiresApproval: boolean;
+  canAutoExecute: boolean;
+  reason:
+    | "write_tool_default"
+    | "untrusted_external_data_present"
+    | "tool_declared_approval_required"
+    | "read_only_allowed";
+}
+
 const ALLOWED_SET = new Set<string>(GATEKEEPER_ALLOWED_TOOLS);
 const APPROVAL_SET = new Set<string>(APPROVAL_REQUIRED_AI_TOOLS);
 
@@ -130,7 +150,97 @@ export function requiresGatekeeperApproval(
   return APPROVAL_SET.has(name);
 }
 
-export function validateToolCall(name: string, rawArgs: unknown) {
+export function hasUntrustedExternalContext(
+  trustContext?: ToolExecutionTrustContext,
+): boolean {
+  if (!trustContext) return false;
+  if (trustContext.hasUntrustedExternalData === true) return true;
+  if (
+    trustContext.externalProvenance &&
+    trustContext.externalProvenance.some(
+      (p) => p.trust === "untrusted_external",
+    )
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Evaluates whether a tool call (core Gatekeeper tool or external MCP tool)
+ * MUST require Gatekeeper human approval and cannot auto-execute.
+ *
+ * Security invariant (indirect prompt-injection defense):
+ * - Whenever the session/request has ingested `untrusted_external` data,
+ *   ANY write or side-effect tool MUST require Gatekeeper approval and
+ *   cannot auto-execute — even if an external tool declared `requiresApproval: false`.
+ */
+export function evaluateToolApprovalRequirement(params: {
+  toolName: string;
+  /** Whether the tool writes state or triggers external side effects (defaults to true for non-read-only tools) */
+  hasSideEffects?: boolean;
+  /** Whether the tool definition itself declares approval is required */
+  declaredRequiresApproval?: boolean;
+  /** Trust context for the current session/request */
+  trustContext?: ToolExecutionTrustContext;
+}): ToolApprovalEvaluation {
+  const isCoreWriteTool = APPROVAL_SET.has(params.toolName);
+  const isCoreReadOnlyTool = isAllowedAiTool(params.toolName) && !isCoreWriteTool;
+  const hasSideEffects = params.hasSideEffects ?? !isCoreReadOnlyTool;
+  const untrusted = hasUntrustedExternalContext(params.trustContext);
+
+  if (untrusted && hasSideEffects) {
+    return {
+      requiresApproval: true,
+      canAutoExecute: false,
+      reason: "untrusted_external_data_present",
+    };
+  }
+
+  if (isCoreWriteTool) {
+    return {
+      requiresApproval: true,
+      canAutoExecute: false,
+      reason: "write_tool_default",
+    };
+  }
+
+  if (params.declaredRequiresApproval) {
+    return {
+      requiresApproval: true,
+      canAutoExecute: false,
+      reason: "tool_declared_approval_required",
+    };
+  }
+
+  return {
+    requiresApproval: false,
+    canAutoExecute: true,
+    reason: "read_only_allowed",
+  };
+}
+
+/**
+ * Convenience helper for external MCP tool invocations: returns `true` when
+ * human Gatekeeper approval is mandatory (cannot auto-execute).
+ */
+export function requiresExternalToolApproval(
+  tool: { name: string; requiresApproval: boolean; hasSideEffects?: boolean },
+  trustContext?: ToolExecutionTrustContext,
+): boolean {
+  return evaluateToolApprovalRequirement({
+    toolName: tool.name,
+    hasSideEffects: tool.hasSideEffects ?? true,
+    declaredRequiresApproval: tool.requiresApproval,
+    trustContext,
+  }).requiresApproval;
+}
+
+export function validateToolCall(
+  name: string,
+  rawArgs: unknown,
+  trustContext?: ToolExecutionTrustContext,
+) {
   if (!isAllowedAiTool(name)) {
     return {
       ok: false as const,
@@ -145,10 +255,16 @@ export function validateToolCall(name: string, rawArgs: unknown) {
       error: `Invalid arguments for tool "${name}": ${parsed.error.issues.map((i) => i.message).join("; ")}`,
     };
   }
+  const approval = evaluateToolApprovalRequirement({
+    toolName: name,
+    trustContext,
+  });
   return {
     ok: true as const,
     toolName: name,
-    requiresApproval: requiresGatekeeperApproval(name),
+    requiresApproval: approval.requiresApproval,
+    canAutoExecute: approval.canAutoExecute,
+    approvalReason: approval.reason,
     args: parsed.data,
   };
 }

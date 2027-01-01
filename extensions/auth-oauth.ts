@@ -1,6 +1,7 @@
 import type {
   AuthProviderAdapter,
   OAuthUserIdentity,
+  ScopedExtensionEnv,
 } from "../src/extensions/types.js";
 
 export interface OAuthStubOptions {
@@ -29,7 +30,15 @@ export function createOAuthExtensionStub(
     bundled: true,
     requiredSecrets: [opts.clientIdSecret, opts.clientSecretName],
 
-    async getAuthorizationUrl({ state, redirectUri, env }) {
+    async getAuthorizationUrl({
+      state,
+      redirectUri,
+      env,
+    }: {
+      state: string;
+      redirectUri: string;
+      env: ScopedExtensionEnv;
+    }) {
       const clientId = env[opts.clientIdSecret];
       if (typeof clientId !== "string" || !clientId) {
         throw new Error(`Missing OAuth client ID secret: ${opts.clientIdSecret}`);
