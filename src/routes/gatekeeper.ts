@@ -16,6 +16,7 @@ import {
   runFailClosedDlpCheck,
 } from "../gatekeeper/dlp-service.js";
 import { requireAuth, type AppContextEnv } from "../middleware/auth.js";
+import { scheduleBackground } from "../lib/background.js";
 import type {
   GatekeeperApprovalItem,
   GatekeeperApprovalStatus,
@@ -452,6 +453,28 @@ gatekeeperRoutes.post("/approvals/:id/approve", async (c) => {
     handleMap,
   );
 
+  if (c.env?.WORKSPACE_ROOM_DO) {
+    const [wsRow] = await db
+      .select({ scope: workspaces.scope })
+      .from(workspaces)
+      .where(eq(workspaces.id, approval.workspaceId))
+      .limit(1);
+    if (wsRow?.scope === "shared") {
+      const stub = c.env.WORKSPACE_ROOM_DO.getByName(approval.workspaceId);
+      await scheduleBackground(
+        c,
+        "ws.broadcast.approval_approved",
+        stub.broadcastEvent({
+          type: "approval.updated",
+          workspaceId: approval.workspaceId,
+          approvalId: id,
+          status: "approved",
+          resultEntityId,
+        }),
+      );
+    }
+  }
+
   return c.json(
     {
       approval: updated,
@@ -548,6 +571,28 @@ gatekeeperRoutes.post("/approvals/:id/reject", async (c) => {
     authUser,
     handleMap,
   );
+
+  if (c.env?.WORKSPACE_ROOM_DO) {
+    const [wsRow] = await db
+      .select({ scope: workspaces.scope })
+      .from(workspaces)
+      .where(eq(workspaces.id, approval.workspaceId))
+      .limit(1);
+    if (wsRow?.scope === "shared") {
+      const stub = c.env.WORKSPACE_ROOM_DO.getByName(approval.workspaceId);
+      await scheduleBackground(
+        c,
+        "ws.broadcast.approval_rejected",
+        stub.broadcastEvent({
+          type: "approval.updated",
+          workspaceId: approval.workspaceId,
+          approvalId: id,
+          status: "rejected",
+          resultEntityId: null,
+        }),
+      );
+    }
+  }
 
   return c.json({ approval: updated }, 200);
 });

@@ -22,6 +22,10 @@ import { knowledgeRoutes } from "./routes/knowledge.js";
 import { outputsRoutes } from "./routes/outputs.js";
 import { workspaceRoutes } from "./routes/workspaces.js";
 import { gatekeeperRoutes } from "./routes/gatekeeper.js";
+import { extensionRoutes } from "./routes/extensions.js";
+import { ClubStateDO } from "./do/club-state.js";
+import { WorkspaceRoomDO } from "./do/workspace-room.js";
+import { NotificationQueueDO } from "./do/notification-queue.js";
 import { z } from "zod";
 
 const app = new Hono<AppContextEnv>();
@@ -98,6 +102,7 @@ app.route("/api/knowledge", knowledgeRoutes);
 app.route("/api/outputs", outputsRoutes);
 app.route("/api/workspaces", workspaceRoutes);
 app.route("/api/gatekeeper", gatekeeperRoutes);
+app.route("/api/extensions", extensionRoutes);
 
 const gatekeeperPreflightSchema = z.object({
   prompt: z.string().min(1).max(8000),
@@ -218,7 +223,7 @@ app.all("*", (c) => {
   );
 });
 
-export { app };
+export { app, ClubStateDO, WorkspaceRoomDO, NotificationQueueDO };
 
 export default {
   fetch(

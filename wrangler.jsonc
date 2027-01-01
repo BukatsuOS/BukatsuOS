@@ -42,5 +42,31 @@
   ],
   "ai": {
     "binding": "AI"
-  }
+  },
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "CLUB_STATE_DO",
+        "class_name": "ClubStateDO"
+      },
+      {
+        "name": "WORKSPACE_ROOM_DO",
+        "class_name": "WorkspaceRoomDO"
+      },
+      {
+        "name": "NOTIFICATION_QUEUE_DO",
+        "class_name": "NotificationQueueDO"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": [
+        "ClubStateDO",
+        "WorkspaceRoomDO",
+        "NotificationQueueDO"
+      ]
+    }
+  ]
 }

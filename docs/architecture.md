@@ -12,8 +12,8 @@ BukatsuOS は以下の 5 つの設計原則に基づいて構築される。
    - マルチテナント SaaS ではなく、各部活がリポジトリを Fork し、自部の Cloudflare アカウントへセルフデプロイして運用する単一テナント構成を採用する。
    - 初期セットアップは `bukatsu.config.ts` と `npm run setup` CLI で完結させ、**未認証のブラウザ初期設定画面は一切設けない**。
 2. **Zero-Cost / No-Credit-Card Default（完全無料・クレカ不要スタート）**
-   - デフォルト構成は **Cloudflare Workers Free + D1 + KV + Workers AI** のみで完結する。
-   - Durable Objects、Dynamic Workers、Vectorize、R2 はデフォルト要件に含めない（クレジットカード登録なしで即時デプロイ可能）。
+   - デフォルト構成は **Cloudflare Workers Free + D1 + KV + Durable Objects (SQLite) + Workers AI** で完結する。
+   - SQLite ベースの Durable Objects（`ClubStateDO` / `WorkspaceRoomDO` / `NotificationQueueDO`）はクレジットカード登録不要の Workers Free プランで利用可能（100,000 req/日、13,000 GB-s/日、5 GB ストレージ）。一方、Dynamic Workers、Vectorize、R2 はデフォルト要件に含めない。
 3. **Hybrid Extension Architecture（ハイブリッド拡張アーキテクチャ）**
    - コアは抽象アダプタインターフェース（AI / Auth / Storage / Search / Notification / External MCP）に依存する。
    - 同梱拡張（Bundled Extensions）は管理画面（Admin UI）からランタイム切替でき、有料サービスや外部無料枠（R2、Supabase pgvector、OAuth、Discord 等）を使う独自拡張は `extensions/` に追加して再デプロイする。
@@ -42,30 +42,32 @@ flowchart TB
             ExtReg["Extension Registry\n(AI / Auth / Storage / Search /\nNotification / External MCP)"]
         end
         D1[("Cloudflare D1\n(SQLite + FTS5 +\nAES-GCM Encrypted PII)")]
-        KV[("Cloudflare KV\n(Sessions / Quota Cache /\nRate Limits & Webhook Dedup)")]
+        KV[("Cloudflare KV\n(Session Cache Only:\nsession:<tokenHash>)")]
+        DO[("Durable Objects (SQLite)\nClubStateDO / WorkspaceRoomDO /\nNotificationQueueDO")]
         WAI["Workers AI\n(Default Provider:\nNo Training)"]
     end
 
     subgraph External["External Services (Optional / Extensions)"]
         ExtAI["External AI Providers\n(OpenAI-compatible / Gemini / Groq /\nUser BYOK)"]
         GH["GitHub App\n(Read-only API & Webhooks)"]
-        ExtSvc["Optional Extensions\n(OAuth / R2 / Supabase pgvector /\nDiscord / External MCP)"]
+        ExtSvc["Optional Extensions\n(Discord Webhook / OAuth / R2 /\nSupabase pgvector / External MCP)"]
     end
 
     SPA -->|"Static Files (/, /assets/*)"| Assets
-    SPA -->|"JSON API & SSE (/api/*)"| AuthMW
+    SPA -->|"JSON API & WS (/api/*)"| AuthMW
     AuthMW --> API
     AuthMW --> Gatekeeper
     API --> D1
-    API --> KV
+    API -->|"Session Read/Write"| KV
+    API -->|"Quota / RateLimit / WS Push / Retry"| DO
     API --> ExtReg
     Gatekeeper -->|"Layer 1-4 Check"| D1
-    Gatekeeper -->|"Quota & Rate Check"| KV
+    Gatekeeper -->|"Atomic Quota Check"| DO
     Gatekeeper -->|"Default / Internal Context"| WAI
     Gatekeeper -->|"Policy-Checked / BYOK"| ExtAI
     GH -->|"HMAC-SHA256 Signed Webhook"| Webhook
     Webhook -->|"Read-only Sync"| D1
-    Webhook -->|"Delivery Dedup"| KV
+    DO -.->|"Queued Delivery + Alarm Retry"| ExtSvc
     ExtReg -.->|"Optional Adapters"| ExtSvc
 ```
 
@@ -135,17 +137,18 @@ Cloudflare Workers ランタイムの特性に合わせ、以下を実装規約�
 
 | リソース | Free 枠上限 | BukatsuOS の設計上限・運用方針 |
 | :--- | :--- | :--- |
-| **Worker リクエスト数** | 100,000 req / 日 | 静的アセットは Static Assets 直接配信でカウント外。共有ワークスペースのポーリング間隔は 15〜30 秒（タブ非表示時は停止）とし、部員 50 名同時利用でも 1 日数千〜1 万 req 程度に抑制。 |
-| **Worker CPU 時間** | **10 ms / リクエスト** | ネットワーク I/O（D1・KV・Workers AI・外部 LLM・GitHub API 待機）は CPU 時間に算入されない。同期処理を軽量化するため、パスワードハッシュ（PBKDF2）・AES-GCM 暗号化はネイティブ Web Crypto API を使用し、DLP 実名照合は正規化済みリストに対する軽量走査（1〜2ms 以内）に抑える。 |
+| **Worker リクエスト数** | 100,000 req / 日 | 静的アセットは Static Assets 直接配信でカウント外。共有ワークスペースは `WorkspaceRoomDO` による WebSocket Hibernation プッシュ同期を優先し、非対応環境のみ 20 秒間隔ポーリング（タブ非表示時は停止）へ自動フォールバックすることで、部員 50 名同時利用でも 1 日数千〜1 万 req 程度に抑制。 |
+| **Worker CPU 時間** | **10 ms / リクエスト** | ネットワーク I/O（D1・KV・DO RPC・Workers AI・外部 LLM・GitHub API 待機）は CPU 時間に算入されない。同期処理を軽量化するため、パスワードハッシュ（PBKDF2）・AES-GCM 暗号化はネイティブ Web Crypto API を使用し、DLP 実名照合は正規化済みリストに対する軽量走査（1〜2ms 以内）に抑える。 |
 | **Worker メモリ** | 128 MB / Isolate | AI 応答は SSE ストリーミング転送し、リクエストボディサイズに上限（例: 256 KB）を設定。Zod 等のバリデータを利用する場合は軽量版（Zod 4.5+ 相当または軽量バリデーション）を採用。 |
 | **Worker バンドルサイズ** | **3 MB（圧縮後）** | 目標値は **1 MB 未満（圧縮後）**。Hono + Drizzle SQLite コア + Web Crypto のみで構成し、巨大な Node.js ライブラリや重い暗号／PDF ライブラリを Worker 側にバンドルしない。CI で圧縮サイズを自動計測する。 |
 | **D1 ストレージ / クエリ** | 5 GB ストレージ<br>5M rows read / 日<br>100k rows write / 日 | テキスト中心（Markdown ナレッジ、チャット履歴、GitHub メタデータ、暗号化 PII）のため数年運用でも数十 MB 程度。FTS5 仮想テーブルにより外部ベクトル DB なしで高速全文検索を実現。 |
-| **KV ストレージ / 操作** | 1 GB ストレージ<br>100k reads / 日<br>**1,000 writes / 日** | **最重要制約（書き込み 1,000 回/日）**。セッション検証・レート制限読み取りには KV が最適だが、高頻度書き込み（チャットごとの更新・頻繁なセッション延長・細粒度の進捗保存）は D1 へ逃がし、KV 書き込みは「ログイン時のセッション発行」「日次クォータのキャッシュ更新」「Webhook 重複排除キー」など低頻度イベントに限定する。 |
+| **KV ストレージ / 操作** | 1 GB ストレージ<br>100k reads / 日<br>**1,000 writes / 日** | **最重要制約（書き込み 1,000 回/日）**。1,000 writes/日上限を圧迫しないよう、**KV は読み取り中心のログインセッションキャッシュ（`session:<tokenHash>`）専用**に限定する。AI クォータ・レート制限・短命トークンはすべて `ClubStateDO`（DO SQLite）へ移行し、KV 書き込みはログイン時・ログアウト時のセッション作成／破棄のみとする。 |
+| **Durable Objects (SQLite)** | **100,000 req / 日**<br>（HTTP / RPC / 着信 WS / alarm 合算）<br>**13,000 GB-s / 日**<br>**5 GB ストレージ** | Workers Free プラン（クレカ不要）で利用可能。BukatsuOS では 3 クラスを運用:<br>1. `ClubStateDO`: AI 日次クォータ（`ai-quota`）・認証レート制限・短命ワンタイムトークン（WebAuthn チャレンジ / OAuth state）。<br>2. `WorkspaceRoomDO`: 共有 Workspace ごとの WebSocket Hibernation ルーム（クライアント→サーバー投稿は REST POST に保ち、WS はサーバー→クライアントのプッシュ専用にすることで着信 WS クォータ消費を最小化）。<br>3. `NotificationQueueDO`: 外部通知の冪等配信・指数バックオフ／`Retry-After` リトライ（`alarm()` バッチ）。 |
 | **Workers AI** | **10,000 neurons / 日** | 高効率モデル（デフォルト設定: `@cf/meta/llama-3.3-70b-instruct-fp8-fast`、利用規模に応じて 8B 等へ変更可能）を採用。部員単位の日次リクエスト上限（`ai.quotas.dailyRequestsPerUser`）＋部活全体上限（`ai.quotas.dailyRequestsClubTotal`）＋枯渇時の外部プロバイダ自動フォールバック＋個人 BYOK で柔軟に吸収する。 |
 
 > [!IMPORTANT]
 > **KV 書き込み上限（1,000 writes/day）への配慮**
-> Workers Free 枠で最も枯渇しやすいのは KV の日次書き込み回数である。チャットメッセージ、ワークスペース更新、監査ログ、GitHub 同期データはすべて **D1（100,000 rows written/day）** に書き込み、KV は「セッション作成／破棄」「短命トークン」「キャッシュ（TTL 付き）」に用途を厳格限定する。
+> Workers Free 枠で最も枯渇しやすいのは KV の日次書き込み回数である。チャットメッセージ、ワークスペース更新、監査ログ、GitHub 同期データは **D1（100,000 rows written/day）** に書き込み、AI クォータ・認証レート制限・WebAuthn チャレンジ／OAuth state は **Durable Objects SQLite（`ClubStateDO`）** で管理する。KV の用途は「ログイン時のセッションキャッシュ（`session:<tokenHash>`）の作成／破棄」に厳格限定する。
 
 ---
 
@@ -187,15 +190,19 @@ UI は Cloudflare OS に着想を得たミニマルなダーク／ライトテ�
 
 ## 6. Workspace・Outputs・AI クォータモデル
 
-### 6.1 永続タスク単位 Workspace（Durable Objects なしでの共有）
+### 6.1 永続タスク単位 Workspace（`WorkspaceRoomDO` WebSocket Hibernation プッシュ + ポーリングフォールバック）
 
 Workspace は単発のチャットではなく、特定のタスクやプロジェクト（例:「文化祭展示ポスター企画」「Web 班フロントエンド質問部屋」）に紐づく永続コンテナである。
 
 - **Personal Workspace (`scope = 'personal'`)**: 作成者本人のみが閲覧・投稿可能。
 - **Shared Workspace (`scope = 'shared'`)**: 指定した部員／チーム（`workspace_members`）で会話履歴・参照コンテキスト・紐づく Outputs を共有する。
-- **軽量同期方式（No Durable Objects）**:
-  - WebSocket 常時接続や Durable Objects を用いず、フロントエンドは `GET /api/workspaces/:id/messages?after=<last_message_id>` による **軽量ポーリング（15〜30 秒間隔、Page Visibility API で非アクティブ時は停止）** および手動リロードボタンで最新状態を取得する。
-  - 投稿直後は楽観的 UI 更新＋サーバー応答で即時反映する。
+- **リアルタイム同期方式（`WorkspaceRoomDO` + WebSocket Hibernation API）**:
+  - **D1 を唯一の Source of Truth として維持**: すべてのメッセージ・メンバー権限・Gatekeeper 承認状態は D1 に永続化される。共有 Workspace ごとに 1 つの `WorkspaceRoomDO` インスタンス（`env.WORKSPACE_ROOM_DO.getByName(workspaceId)`）を割り当てるが、DO 自体は接続中の WebSocket 登録のみを管理するため、DO が退避・再起動してもデータ損失は起きない。
+  - **サーバー→クライアントのプッシュ専用 WebSocket（`GET /api/workspaces/:id/ws`）**:
+    - 接続時に `requireAuth`（セッション Cookie 認証）、`Origin` ヘッダ検証（CSWSH 防止）、および `resolveWorkspaceMembership`（`personal` Workspace は `400`、非メンバー／不在は `404`）を強制したうえで、認証済みユーザー ID・ハンドルをサニタイズしたヘッダ経由で `WorkspaceRoomDO` へ渡す。
+    - DO 側は WebSocket Hibernation API（`ctx.acceptWebSocket`, `webSocketMessage`, `webSocketClose`, `webSocketError`）で待機時のメモリ・GB-s 課金を抑える。
+    - クライアントからのメッセージ送信・操作は引き続き既存の REST API（`POST /api/workspaces/:id/messages` 等）で行い、WebSocket はサーバーからのプッシュ通知（`message.created` / `approval.updated` / `members.updated`）専用とすることで DO の着信メッセージ枠を消費しない（`ping` 応答のみ許可）。メンバー除外時は `disconnectUser`（Close Code `4003`）、Workspace 削除時は `closeAll`（Close Code `4004`）で即時切断する。
+  - **自動 20 秒ポーリングフォールバック**: フロントエンド（`web/src/components/WorkspacesView.svelte`）は共有 Workspace 表示時に WebSocket 接続を試み、未対応ブラウザ・接続失敗・異常切断・DO 利用不可時には自動的に `GET /api/workspaces/:id?since=...` による **20 秒間隔ポーリング（`SHARED_POLL_INTERVAL_MS = 20_000`、Page Visibility API で非アクティブ時は停止）** へ切り替える。
 
 ### 6.2 共有 Workspace における個人 BYOK の厳格分離
 
@@ -225,8 +232,9 @@ sequenceDiagram
 ### 6.3 クラブ共有クォータと自動フォールバック
 
 1. 部活共通のプロバイダ（デフォルト: `workers-ai`）には、部員単位の日次利用上限（`bukatsu.config.ts` の `ai.quotas.dailyRequestsPerUser`、デフォルト 40 回/日）および部活全体の上限（`ai.quotas.dailyRequestsClubTotal`、デフォルト 400 回/日）を設定する。
-2. 優先プロバイダが日次上限（Workers AI 10,000 neurons/day 等）またはレート制限（429）に達した場合、設定されたフォールバックチェーンに従って次のプロバイダへ自動切替する。
-3. **重要**: コンテキストが `internal_club`（部内ナレッジやプライベート GitHub リポジトリを含む）の場合、フォールバック候補から `dataPolicy: "may_train"` のプロバイダは自動除外される（Layer 3 ポリシー防御）。
+2. クォータの照会および消費（`src/ai/quota.ts` の `getAiQuotaStatus` / `consumeAiQuota`）は、KV への読み書きを一切行わず（**0 KV writes / 0 KV reads**）、`ClubStateDO` の共有コーディネータインスタンス（`env.CLUB_STATE_DO.getByName("ai-quota")`）上の SQLite（`ai_daily_quotas` テーブル）で実行される。UTC 日付（`YYYY-MM-DD`）をキーとしてユーザー単位（`user:<userId>`）と部活全体（`club`）のカウンタを単一の同期 SQLite トランザクション（`ctx.storage.transactionSync`）内で原子的に検査・加算するため、同時リクエストによる上限超過を防げる。2 日以上前の古い日付行は `alarm()` で自動削除される。
+3. 優先プロバイダが日次上限（Workers AI 10,000 neurons/day 等）またはレート制限（429）に達した場合、設定されたフォールバックチェーンに従って次のプロバイダへ自動切替する。
+4. **重要**: コンテキストが `internal_club`（部内ナレッジやプライベート GitHub リポジトリを含む）の場合、フォールバック候補から `dataPolicy: "may_train"` のプロバイダは自動除外される（Layer 3 ポリシー防御）。
 
 ### 6.4 独立共有可能な Outputs
 

@@ -6,6 +6,7 @@
   import WorkspacesView from "./components/WorkspacesView.svelte";
   import KnowledgeView from "./components/KnowledgeView.svelte";
   import OutputsView from "./components/OutputsView.svelte";
+  import ExploreView from "./components/ExploreView.svelte";
   import {
     ApiError,
     CONTEXT_SENSITIVITY_LABELS,
@@ -902,6 +903,8 @@
         />
       {:else if activeNav === "directory"}
         <DirectoryView {currentUser} {permissions} />
+      {:else if activeNav === "explore"}
+        <ExploreView {currentUser} />
       {:else if activeNav === "audit" && permissions.canViewAuditLogs}
         <AuditView />
       {:else}

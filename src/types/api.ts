@@ -4,6 +4,10 @@ import type {
   ContextSensitivity,
   PiiSensitivity,
 } from "../config/types.js";
+import type {
+  ExtensionKind,
+  NotificationPayload,
+} from "../extensions/types.js";
 import type { ClientSafeDlpScanResult } from "../gatekeeper/dlp.js";
 import type { PolicyDecision } from "../gatekeeper/policy.js";
 
@@ -553,3 +557,104 @@ export interface SendWorkspaceMessageResponse {
   } | null;
   quota: AiQuotaResponse | null;
 }
+
+// ---------------------------------------------------------------------------
+// Workspace Real-Time Push Events (WorkspaceRoomDO WebSocket Hibernation)
+// ---------------------------------------------------------------------------
+export type WorkspacePushEvent =
+  | {
+      type: "message.created";
+      workspaceId: string;
+      timestamp?: string;
+      messages: WorkspaceMessageItem[];
+      proposedApprovals?: GatekeeperApprovalItem[];
+    }
+  | {
+      type: "approval.updated";
+      workspaceId: string;
+      timestamp?: string;
+      approvalId: string;
+      status: GatekeeperApprovalStatus;
+      resultEntityId?: string | null;
+    }
+  | {
+      type: "members.updated";
+      workspaceId: string;
+      timestamp?: string;
+    };
+
+// ---------------------------------------------------------------------------
+// Extensions & Notification Queue (Issue #12 & #21)
+// ---------------------------------------------------------------------------
+export interface ExtensionStateItem {
+  id: string;
+  name: string;
+  kind: ExtensionKind;
+  version: string;
+  description: string;
+  bundled: boolean;
+  enabled: boolean;
+  enabledSource: "db" | "config";
+  requiredSecrets: string[];
+  /** Missing Wrangler secret names only (never values) */
+  missingSecrets: string[];
+  externalRequirements: string[];
+  updatedAt: string | null;
+}
+
+export interface ListExtensionsResponse {
+  extensions: ExtensionStateItem[];
+  failedDeliveryCount: number;
+}
+
+export interface UpdateExtensionRequest {
+  enabled: boolean;
+}
+
+export interface UpdateExtensionResponse {
+  extension: ExtensionStateItem;
+}
+
+export type NotificationDeliveryStatus =
+  | "pending"
+  | "retrying"
+  | "delivered"
+  | "failed";
+
+export interface NotificationDeliveryRecord {
+  id: string;
+  idempotencyKey: string;
+  adapterId: string;
+  event: NotificationPayload["event"];
+  payload: NotificationPayload;
+  status: NotificationDeliveryStatus;
+  attemptCount: number;
+  maxAttempts: number;
+  nextAttemptAt: string | null;
+  lastHttpStatus: number | null;
+  lastError: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ListNotificationDeliveriesResponse {
+  deliveries: NotificationDeliveryRecord[];
+}
+
+export interface RetryNotificationDeliveryResponse {
+  delivery: NotificationDeliveryRecord;
+}
+
+export interface SendTestNotificationRequest {
+  title?: string;
+  body?: string;
+  adapterId?: string;
+}
+
+export interface SendTestNotificationResponse {
+  dispatched: boolean;
+  deduplicated?: boolean;
+  delivery?: NotificationDeliveryRecord;
+  reason?: "disabled" | "bindings_unavailable";
+}
+

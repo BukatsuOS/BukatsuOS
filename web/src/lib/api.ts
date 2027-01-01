@@ -21,6 +21,7 @@ import type {
   CreateOutputRequest,
   CreateWorkspaceRequest,
   DirectoryCategoryView,
+  ExtensionStateItem,
   GatekeeperApprovalItem,
   GatekeeperApprovalStatus,
   GatekeeperApprovalToolName,
@@ -37,10 +38,12 @@ import type {
   ListAuditLogsResponse,
   ListByokKeysResponse,
   ListCategoriesResponse,
+  ListExtensionsResponse,
   ListGrantsResponse,
   ListInvitesResponse,
   ListKnowledgeResponse,
   ListMembersResponse,
+  ListNotificationDeliveriesResponse,
   ListOutputsResponse,
   ListWorkspacesResponse,
   LoginRequest,
@@ -49,6 +52,8 @@ import type {
   MemberDetailResponse,
   MemberPiiFieldItem,
   MeResponse,
+  NotificationDeliveryRecord,
+  NotificationDeliveryStatus,
   OutputItem,
   OutputType,
   OutputVisibility,
@@ -58,8 +63,13 @@ import type {
   RegisterRequest,
   RegisterResponse,
   RejectActionResponse,
+  RetryNotificationDeliveryResponse,
+  SendTestNotificationRequest,
+  SendTestNotificationResponse,
   SendWorkspaceMessageRequest,
   SendWorkspaceMessageResponse,
+  UpdateExtensionRequest,
+  UpdateExtensionResponse,
   UpdateKnowledgeRequest,
   UpdateOutputRequest,
   UpdateWorkspaceRequest,
@@ -73,6 +83,7 @@ import type {
   WorkspaceMemberItem,
   WorkspaceMemberRole,
   WorkspaceMessageItem,
+  WorkspacePushEvent,
   WorkspaceScope,
   WorkspaceSummary,
 } from "../../../src/types/api.js";
@@ -97,6 +108,7 @@ export type {
   CreateOutputRequest,
   CreateWorkspaceRequest,
   DirectoryCategoryView,
+  ExtensionStateItem,
   GatekeeperApprovalItem,
   GatekeeperApprovalStatus,
   GatekeeperApprovalToolName,
@@ -113,10 +125,12 @@ export type {
   ListAuditLogsResponse,
   ListByokKeysResponse,
   ListCategoriesResponse,
+  ListExtensionsResponse,
   ListGrantsResponse,
   ListInvitesResponse,
   ListKnowledgeResponse,
   ListMembersResponse,
+  ListNotificationDeliveriesResponse,
   ListOutputsResponse,
   ListWorkspacesResponse,
   LoginRequest,
@@ -125,6 +139,8 @@ export type {
   MemberDetailResponse,
   MemberPiiFieldItem,
   MeResponse,
+  NotificationDeliveryRecord,
+  NotificationDeliveryStatus,
   OutputItem,
   OutputType,
   OutputVisibility,
@@ -135,8 +151,13 @@ export type {
   RegisterRequest,
   RegisterResponse,
   RejectActionResponse,
+  RetryNotificationDeliveryResponse,
+  SendTestNotificationRequest,
+  SendTestNotificationResponse,
   SendWorkspaceMessageRequest,
   SendWorkspaceMessageResponse,
+  UpdateExtensionRequest,
+  UpdateExtensionResponse,
   UpdateKnowledgeRequest,
   UpdateOutputRequest,
   UpdateWorkspaceRequest,
@@ -150,6 +171,7 @@ export type {
   WorkspaceMemberItem,
   WorkspaceMemberRole,
   WorkspaceMessageItem,
+  WorkspacePushEvent,
   WorkspaceScope,
   WorkspaceSummary,
 };
@@ -241,6 +263,9 @@ const ERROR_CODE_MESSAGES: Record<string, string> = {
   BYOK_KEY_NOT_FOUND:
     "選択されたプロバイダの個人BYOKキーが登録されていません。",
   APPROVAL_EXPIRED: "このGatekeeper承認リクエストは有効期限が切れています。",
+  EXTENSION_DISABLED: "対象の拡張機能が無効化されています。",
+  INVALID_DELIVERY_STATE: "この配信は手動再送できる状態ではありません。",
+  BINDINGS_UNAVAILABLE: "必要なサーバーバインディングが構成されていません。",
   INTERNAL_ERROR: "サーバー内部でエラーが発生しました。",
 };
 
@@ -716,6 +741,11 @@ export function sendWorkspaceMessage(
   );
 }
 
+export function buildWorkspaceWebSocketUrl(workspaceId: string): string {
+  const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
+  return `${protocol}//${window.location.host}/api/workspaces/${encodeURIComponent(workspaceId)}/ws`;
+}
+
 // ---------------------------------------------------------------------------
 // v0.3: Gatekeeper Write-Tool Approvals
 // ---------------------------------------------------------------------------
@@ -751,6 +781,65 @@ export function rejectGatekeeperAction(
 ): Promise<RejectActionResponse> {
   return apiRequest<RejectActionResponse>(
     `/api/gatekeeper/approvals/${encodeURIComponent(id)}/reject`,
+    {
+      method: "POST",
+      body: payload,
+    },
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Extensions & Notification Delivery Queue (Issues #12 & #21)
+// ---------------------------------------------------------------------------
+export function listExtensions(): Promise<ListExtensionsResponse> {
+  return apiRequest<ListExtensionsResponse>("/api/extensions");
+}
+
+export function updateExtensionEnabled(
+  id: string,
+  payload: UpdateExtensionRequest,
+): Promise<UpdateExtensionResponse> {
+  return apiRequest<UpdateExtensionResponse>(
+    `/api/extensions/${encodeURIComponent(id)}`,
+    {
+      method: "PATCH",
+      body: payload,
+    },
+  );
+}
+
+export function listNotificationDeliveries(params?: {
+  status?: NotificationDeliveryStatus | "";
+  limit?: number;
+}): Promise<ListNotificationDeliveriesResponse> {
+  const sp = new URLSearchParams();
+  if (params?.status) sp.set("status", params.status);
+  if (params?.limit !== undefined) sp.set("limit", String(params.limit));
+  const query = sp.toString();
+  return apiRequest<ListNotificationDeliveriesResponse>(
+    query
+      ? `/api/extensions/notifications/deliveries?${query}`
+      : "/api/extensions/notifications/deliveries",
+  );
+}
+
+export function retryNotificationDelivery(
+  id: string,
+): Promise<RetryNotificationDeliveryResponse> {
+  return apiRequest<RetryNotificationDeliveryResponse>(
+    `/api/extensions/notifications/deliveries/${encodeURIComponent(id)}/retry`,
+    {
+      method: "POST",
+      body: {},
+    },
+  );
+}
+
+export function sendTestNotification(
+  payload: SendTestNotificationRequest = {},
+): Promise<SendTestNotificationResponse> {
+  return apiRequest<SendTestNotificationResponse>(
+    "/api/extensions/notifications/test",
     {
       method: "POST",
       body: payload,
@@ -848,6 +937,22 @@ export const OUTPUT_VISIBILITY_LABELS: Record<OutputVisibility, string> = {
 export const WORKSPACE_SCOPE_LABELS: Record<WorkspaceScope, string> = {
   personal: "個人",
   shared: "班共有",
+};
+
+export const EXTENSION_KIND_LABELS: Record<ExtensionStateItem["kind"], string> = {
+  ai: "AI",
+  auth: "認証",
+  storage: "ストレージ",
+  search: "検索",
+  notification: "通知",
+  mcp: "MCP",
+};
+
+export const DELIVERY_STATUS_LABELS: Record<NotificationDeliveryStatus, string> = {
+  pending: "待機中",
+  retrying: "再試行待ち",
+  delivered: "配信完了",
+  failed: "配信失敗",
 };
 
 export const DEFAULT_PII_FIELD_TEMPLATES: Record<
