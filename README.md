@@ -7,7 +7,7 @@
 [![Node.js 22](https://img.shields.io/badge/Node.js-22+-339933.svg?logo=node.js&logoColor=white)](#クイックスタート-quickstart)
 [![CI](https://github.com/nirshiyzaowa/BukatsuOS/actions/workflows/ci.yml/badge.svg)](https://github.com/nirshiyzaowa/BukatsuOS/actions/workflows/ci.yml)
 
-> **English Summary**: BukatsuOS is a free, single-tenant, fork-and-self-deploy open-source AI workspace, GitHub-backed development progress tracker, and categorized member-directory manager built for school computer clubs. Inspired by Cloudflare OS, it runs out of the box on **Cloudflare Workers Free + D1 + KV + Workers AI** (no credit card required — zero mandatory Dynamic Workers, Durable Objects, Vectorize, or R2), combining Hono + Svelte 5 + Drizzle ORM with a **4-layer AI PII leak prevention Gatekeeper** and a **Hybrid Extension Architecture**.
+> **English Summary**: BukatsuOS is a free, single-tenant, fork-and-self-deploy open-source AI workspace, GitHub-backed development progress tracker, and categorized member-directory manager built for school computer clubs. Inspired by Cloudflare OS, it runs out of the box on **Cloudflare Workers Free + D1 + KV + Durable Objects (SQLite) + Workers AI** (no credit card required — SQLite-backed Durable Objects are included in the Workers Free plan; zero mandatory Dynamic Workers, Vectorize, or R2), combining Hono + Svelte 5 + Drizzle ORM with a **4-layer AI PII leak prevention Gatekeeper** and a **Hybrid Extension Architecture**.
 
 ---
 
@@ -19,7 +19,7 @@ BukatsuOS はリポジトリを **フォークして 1 校 1 テナントで自�
 
 ### 1. 🤖 安全な AI ワークスペース支援
 - **Cloudflare OS 風のミニマル UI**: 左サイドバー（Home / Workspaces / Progress / Directory / Knowledge / Outputs / Explore）＋ 中央プロンプトバー。
-- **永続 Workspaces & Outputs**: 個人ワークスペースとチーム共有ワークスペース（軽量ポーリング同期、Durable Objects 不要）。AI と作ったドキュメントやまとめは独立した **Outputs** として保存・部内共有可能。
+- **永続 Workspaces & Outputs**: 個人ワークスペースとチーム共有ワークスペース（`WorkspaceRoomDO` による WebSocket Hibernation リアルタイムプッシュ同期 ＋ 20 秒間隔ポーリング自動フォールバック）。AI と作ったドキュメントやまとめは独立した **Outputs** として保存・部内共有可能。
 - **マルチ AI プロバイダ & クォータ管理**: デフォルトの **Workers AI** に加え、OpenAI 互換 / Gemini / Groq を設定可能。部内共有クォータ（ユーザー別日次上限＋自動フォールバック）と **個人 BYOK**（共有ワークスペース内でも送信者スコープ厳守）を両立。
 - **部内ナレッジ検索**: D1 上の Markdown ナレッジを **D1 FTS5 全文検索 + AI クエリ拡張** で高速検索。
 - **Gatekeeper 書き込み承認**: AI による Outputs 作成やナレッジ下書き提案などの書き込みツールは、ユーザーの明示的な承認なしに実行されません。
@@ -42,12 +42,12 @@ BukatsuOS はリポジトリを **フォークして 1 校 1 テナントで自�
 
 ## アーキテクチャ & 技術スタック
 
-**デフォルト構成はクレジットカード不要の Cloudflare 無料枠だけで完結**します（Dynamic Workers / Durable Objects / Vectorize / R2 はデフォルト不要）。
+**デフォルト構成はクレジットカード不要の Cloudflare 無料枠だけで完結**します（SQLite ベース Durable Objects は Workers Free プランに含まれるため追加費用・クレカ登録なしで利用可能。Dynamic Workers / Vectorize / R2 はデフォルト不要）。
 
 ```mermaid
 flowchart LR
   User["部員 / 幹部 / 顧問<br/>(Svelte 5 SPA)"] -->|HTTPS| Assets["Workers Static Assets<br/>(dist/client)"]
-  User -->|/api/*| Worker["Single Cloudflare Worker<br/>Hono API + AI Gatekeeper"]
+  User -->|"/api/* & WS"| Worker["Single Cloudflare Worker<br/>Hono API + AI Gatekeeper"]
 
   subgraph Gatekeeper["4-Layer AI Gatekeeper"]
     Iso["1. Tool Allowlist<br/>(No PII / Read-only GH)"]
@@ -58,9 +58,10 @@ flowchart LR
 
   Worker --- Gatekeeper
   Worker --> D1[("Cloudflare D1<br/>Drizzle ORM + FTS5")]
-  Worker --> KV[("Cloudflare KV<br/>Sessions / Quotas / RateLimit")]
+  Worker --> KV[("Cloudflare KV<br/>Session Cache Only")]
+  Worker --> DO[("Durable Objects (SQLite)<br/>ClubStateDO / WorkspaceRoomDO /<br/>NotificationQueueDO")]
   Worker --> WAI["Workers AI<br/>(Default Provider)"]
-  Worker -. "Optional Extensions" .-> Ext["extensions/<br/>OAuth / External AI / R2 / Discord / MCP"]
+  DO -. "Optional Discord Notify" .-> Ext["extensions/<br/>Discord Webhook / OAuth / R2 / Supabase"]
   GH["GitHub App & Webhooks<br/>(Read-only)"] -->|HMAC Verified| Worker
 ```
 
@@ -69,10 +70,11 @@ flowchart LR
 | **Worker / API** | [Hono](https://hono.dev/) on Cloudflare Workers Free | 単一 Worker・圧縮後 3MB 未満 / CPU 10ms 以内を目標 |
 | **フロントエンド** | [Svelte 5](https://svelte.dev/) + Vite SPA | Workers Static Assets (`dist/client`) で配信 |
 | **データベース** | [Cloudflare D1](https://developers.cloudflare.com/d1/) + [Drizzle ORM](https://orm.drizzle.team/) | ナレッジ検索は D1 FTS5 仮想テーブルを使用 |
-| **キャッシュ / セッション** | [Cloudflare KV](https://developers.cloudflare.com/kv/) | セッション、AI 日次クォータ、レート制限、WebAuthn チャレンジ |
+| **セッションキャッシュ** | [Cloudflare KV](https://developers.cloudflare.com/kv/) | ログインセッションキャッシュ専用（`session:<tokenHash>` のみ、1,000 writes/日制限対策） |
+| **状態管理 / リアルタイム** | [Cloudflare Durable Objects (SQLite)](https://developers.cloudflare.com/durable-objects/) | Workers Free 枠（100k req/日, 13,000 GB-s/日, 5GB）。`ClubStateDO`（AI クォータ・レート制限・短命トークン）、`WorkspaceRoomDO`（共有 WS Hibernation）、`NotificationQueueDO`（通知リトライ） |
 | **AI デフォルト** | [Workers AI](https://developers.cloudflare.com/workers-ai/) | クレカ不要枠（10,000 neurons/日）+ マルチプロバイダ・BYOK 対応 |
 | **認証デフォルト** | 招待リンク + ID/パスワード（Web Crypto）+ Passkey | OAuth（Google / GitHub / Discord）は拡張アダプタで追加可能 |
-| **拡張システム** | ハイブリッド拡張 (`src/extensions/` + `extensions/`) | 管理画面トグル + コードプラグイン（AI/Auth/Storage/Search/Notification/MCP） |
+| **拡張システム** | ハイブリッド拡張 (`src/extensions/` + `extensions/`) | Explore / Admin UI トグル・通知配信履歴/手動再送 + コードプラグイン（`notify-discord.ts` 等 6 種アダプタ） |
 
 ---
 
@@ -123,7 +125,7 @@ npm run dev         # ローカル開発サーバー起動
 
 ### 5. Cloudflare Workers Free へのデプロイ
 
-1. D1 データベース（`bukatsu-os-db`）および KV Namespace（バインディング `KV`: `npx wrangler kv namespace create KV`）を作成し、`wrangler.jsonc` の ID を更新します。
+1. D1 データベース（`bukatsu-os-db`）および KV Namespace（バインディング `KV`: `npx wrangler kv namespace create KV`）を作成し、`wrangler.jsonc` の ID を更新します（SQLite ベースの Durable Objects バインディングと `v1` マイグレーションは `wrangler.jsonc` に設定済みで、追加の決済登録なしでデプロイされます）。
 2. D1 マイグレーションを適用します（`drizzle/0000_init.sql`）。
 3. 必要なシークレットを Cloudflare Workers Secrets へ登録します（**Git には絶対にコミットしないこと**）：
    ```bash
@@ -132,6 +134,8 @@ npm run dev         # ローカル開発サーバー起動
    # GitHub 進捗同期を使う場合
    npx wrangler secret put GITHUB_WEBHOOK_SECRET
    npx wrangler secret put GITHUB_APP_PRIVATE_KEY
+   # Discord Webhook 通知拡張 (notify-discord-webhook) を使う場合
+   npx wrangler secret put DISCORD_WEBHOOK_URL
    ```
 4. `npx wrangler deploy` でデプロイ完了です。
 

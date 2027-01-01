@@ -1,6 +1,13 @@
 import { kvKeys, type SessionRecord } from "../db/kv.js";
 import { sha256Hex } from "../gatekeeper/crypto.js";
 import type { ClubRole } from "../config/types.js";
+import type {
+  ClubStateDO,
+  EphemeralTokenKind,
+  RateLimitResult,
+} from "../do/club-state.js";
+
+export type { EphemeralTokenKind, RateLimitResult };
 
 export const SESSION_COOKIE_NAME = "bukatsu_session";
 
@@ -130,49 +137,59 @@ export function buildClearSessionCookie(requestUrl: string): string {
   return parts.join("; ");
 }
 
-export interface RateLimitResult {
-  allowed: boolean;
-  remaining: number;
-  retryAfterSeconds: number;
-}
+const EPHEMERAL_TOKENS_DO_NAME = "ephemeral-tokens";
 
 /**
- * Fixed-window KV rate limiter using `kvKeys.rateLimit(scope, key, windowId)`.
+ * Fixed-window SQLite Durable Object rate limiter (0 KV writes).
  */
 export async function checkRateLimit(
-  kv: KVNamespace,
+  clubStateDo: DurableObjectNamespace<ClubStateDO>,
   scope: string,
   key: string,
   limit: number,
   windowSeconds: number,
 ): Promise<RateLimitResult> {
-  const nowSec = Math.floor(Date.now() / 1000);
-  const windowId = String(Math.floor(nowSec / windowSeconds));
-  const kvKey = kvKeys.rateLimit(scope, key, windowId);
-
-  const currentRaw = await kv.get(kvKey);
-  const current = currentRaw ? Number.parseInt(currentRaw, 10) || 0 : 0;
-  const retryAfterSeconds = Math.max(
-    1,
-    (Math.floor(nowSec / windowSeconds) + 1) * windowSeconds - nowSec,
-  );
-
-  if (current >= limit) {
-    return {
-      allowed: false,
-      remaining: 0,
-      retryAfterSeconds,
-    };
-  }
-
-  const next = current + 1;
-  await kv.put(kvKey, String(next), {
-    expirationTtl: Math.max(60, windowSeconds + 10),
+  const stub = clubStateDo.getByName(`ratelimit:${scope}:${key}`);
+  return stub.checkRateLimit({
+    scope,
+    key,
+    limit,
+    windowSeconds,
   });
+}
 
-  return {
-    allowed: true,
-    remaining: Math.max(0, limit - next),
-    retryAfterSeconds,
-  };
+/**
+ * Issues a short-lived, single-use ephemeral token (WebAuthn challenge or OAuth state)
+ * stored in SQLite Durable Object storage (0 KV writes).
+ */
+export async function issueEphemeralToken(
+  clubStateDo: DurableObjectNamespace<ClubStateDO>,
+  kind: EphemeralTokenKind,
+  payload: Record<string, unknown>,
+  ttlSeconds = 300,
+  tokenId: string = generateOpaqueToken(32),
+): Promise<{ tokenId: string; expiresAt: string }> {
+  const stub = clubStateDo.getByName(EPHEMERAL_TOKENS_DO_NAME);
+  return stub.issueEphemeralToken({
+    kind,
+    tokenId,
+    payload,
+    ttlSeconds,
+  });
+}
+
+/**
+ * Atomically consumes a one-time ephemeral token; returns null if missing, expired, or already used.
+ */
+export async function consumeEphemeralToken<T = Record<string, unknown>>(
+  clubStateDo: DurableObjectNamespace<ClubStateDO>,
+  kind: EphemeralTokenKind,
+  tokenId: string,
+): Promise<T | null> {
+  if (!tokenId || tokenId.length < 8) return null;
+  const stub = clubStateDo.getByName(EPHEMERAL_TOKENS_DO_NAME);
+  return stub.consumeEphemeralToken({
+    kind,
+    tokenId,
+  }) as Promise<T | null>;
 }

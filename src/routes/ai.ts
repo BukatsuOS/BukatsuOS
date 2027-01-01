@@ -50,8 +50,14 @@ aiRoutes.get("/providers", (c) => {
 });
 
 aiRoutes.get("/quota", requireAuth, async (c) => {
+  if (!c.env?.CLUB_STATE_DO) {
+    return c.json(
+      { error: "サーバー設定が未完了です。", code: "BINDINGS_UNAVAILABLE" },
+      503,
+    );
+  }
   const authUser = c.get("authUser");
-  const quota = await getAiQuotaStatus(c.env.KV, authUser.id);
+  const quota = await getAiQuotaStatus(c.env.CLUB_STATE_DO, authUser.id);
   return c.json(quota, 200);
 });
 

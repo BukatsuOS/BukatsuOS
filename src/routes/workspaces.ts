@@ -30,6 +30,8 @@ import {
   evaluateProviderDataPolicy,
 } from "../gatekeeper/policy.js";
 import { requireAuth, type AppContextEnv } from "../middleware/auth.js";
+import { scheduleBackground } from "../lib/background.js";
+import { dispatchNotification } from "../notifications/dispatcher.js";
 import type {
   WorkspaceMemberItem,
   WorkspaceMemberRole,
@@ -293,6 +295,86 @@ workspaceRoutes.post("/", async (c) => {
   return c.json({ workspace: summary }, 201);
 });
 
+workspaceRoutes.get("/:id/ws", async (c) => {
+  const origin = c.req.header("Origin");
+  const requestOrigin = new URL(c.req.url).origin;
+  if (!origin || origin !== requestOrigin) {
+    return c.json(
+      {
+        error: "不正なオリジンからの WebSocket 接続です。",
+        code: "CSRF_ORIGIN_MISMATCH",
+      },
+      403,
+    );
+  }
+
+  const upgradeHeader = c.req.header("Upgrade");
+  if (upgradeHeader?.toLowerCase() !== "websocket") {
+    return c.json(
+      {
+        error: "WebSocket アップグレードが必要です。",
+        code: "UPGRADE_REQUIRED",
+      },
+      426,
+    );
+  }
+
+  const authUser = c.get("authUser");
+  const db = c.get("db");
+  const wsId = c.req.param("id");
+
+  const access = await resolveWorkspaceMembership(db, wsId, authUser.id);
+  if (!access) {
+    return c.json(
+      {
+        error: "ワークスペースが見つからないか権限がありません。",
+        code: "NOT_FOUND",
+      },
+      404,
+    );
+  }
+
+  if (access.workspace.scope !== "shared") {
+    return c.json(
+      {
+        error: "個人ワークスペースは WebSocket 同期の対象外です。",
+        code: "WORKSPACE_NOT_SHARED",
+      },
+      400,
+    );
+  }
+
+  if (!c.env?.WORKSPACE_ROOM_DO) {
+    return c.json(
+      { error: "サーバー設定が未完了です。", code: "BINDINGS_UNAVAILABLE" },
+      503,
+    );
+  }
+
+  const cleanHeaders = new Headers();
+  for (const [key, value] of Object.entries(c.req.header())) {
+    const lower = key.toLowerCase();
+    if (
+      value !== undefined &&
+      (lower === "upgrade" ||
+        lower === "connection" ||
+        lower.startsWith("sec-websocket-"))
+    ) {
+      cleanHeaders.set(key, value);
+    }
+  }
+  cleanHeaders.set("X-Bukatsu-User-Id", authUser.id);
+  cleanHeaders.set("X-Bukatsu-User-Handle", encodeURIComponent(authUser.handle));
+
+  const cleanReq = new Request(c.req.url, {
+    method: "GET",
+    headers: cleanHeaders,
+  });
+
+  const stub = c.env.WORKSPACE_ROOM_DO.getByName(wsId);
+  return stub.fetch(cleanReq);
+});
+
 workspaceRoutes.get("/:id", async (c) => {
   const authUser = c.get("authUser");
   const db = c.get("db");
@@ -518,6 +600,11 @@ workspaceRoutes.delete("/:id", async (c) => {
     ipHash,
   });
 
+  if (access.workspace.scope === "shared" && c.env?.WORKSPACE_ROOM_DO) {
+    const stub = c.env.WORKSPACE_ROOM_DO.getByName(wsId);
+    await scheduleBackground(c, "ws.close_all", stub.closeAll());
+  }
+
   return c.json({ ok: true, id: wsId }, 200);
 });
 
@@ -609,6 +696,18 @@ workspaceRoutes.post("/:id/members", async (c) => {
     .where(eq(workspaceMembers.workspaceId, wsId))
     .orderBy(asc(workspaceMembers.joinedAt));
 
+  if (access.workspace.scope === "shared" && c.env?.WORKSPACE_ROOM_DO) {
+    const stub = c.env.WORKSPACE_ROOM_DO.getByName(wsId);
+    await scheduleBackground(
+      c,
+      "ws.broadcast.members_added",
+      stub.broadcastEvent({
+        type: "members.updated",
+        workspaceId: wsId,
+      }),
+    );
+  }
+
   return c.json({ members: memberRows }, 201);
 });
 
@@ -650,6 +749,21 @@ workspaceRoutes.delete("/:id/members/:userId", async (c) => {
         eq(workspaceMembers.userId, targetUserId),
       ),
     );
+
+  if (access.workspace.scope === "shared" && c.env?.WORKSPACE_ROOM_DO) {
+    const stub = c.env.WORKSPACE_ROOM_DO.getByName(wsId);
+    await scheduleBackground(
+      c,
+      "ws.disconnect_and_broadcast.member_removed",
+      (async () => {
+        await stub.disconnectUser(targetUserId);
+        await stub.broadcastEvent({
+          type: "members.updated",
+          workspaceId: wsId,
+        });
+      })(),
+    );
+  }
 
   return c.json({ ok: true, userId: targetUserId }, 200);
 });
@@ -775,6 +889,20 @@ workspaceRoutes.post("/:id/messages", async (c) => {
       tokensUsed: null,
       createdAt: userMsgCreatedAt,
     };
+
+    if (access.workspace.scope === "shared" && c.env?.WORKSPACE_ROOM_DO) {
+      const stub = c.env.WORKSPACE_ROOM_DO.getByName(wsId);
+      await scheduleBackground(
+        c,
+        "ws.broadcast.message.no_agent",
+        stub.broadcastEvent({
+          type: "message.created",
+          workspaceId: wsId,
+          messages: [userMessage],
+          proposedApprovals: [],
+        }),
+      );
+    }
 
     return c.json(
       {
@@ -929,9 +1057,15 @@ workspaceRoutes.post("/:id/messages", async (c) => {
   }
 
   // Shared quota check (bypassed when using personal BYOK)
+  if (!c.env?.CLUB_STATE_DO) {
+    return c.json(
+      { error: "サーバー設定が未完了です。", code: "BINDINGS_UNAVAILABLE" },
+      503,
+    );
+  }
   let quotaSnapshot = null;
   if (!byokContext) {
-    const quotaResult = await consumeAiQuota(c.env.KV, authUser.id);
+    const quotaResult = await consumeAiQuota(c.env.CLUB_STATE_DO, authUser.id);
     if (!quotaResult.allowed) {
       return c.json(
         {
@@ -947,7 +1081,7 @@ workspaceRoutes.post("/:id/messages", async (c) => {
     }
     quotaSnapshot = quotaResult.quota;
   } else {
-    quotaSnapshot = await getAiQuotaStatus(c.env.KV, authUser.id);
+    quotaSnapshot = await getAiQuotaStatus(c.env.CLUB_STATE_DO, authUser.id);
   }
 
   // Load last 10 workspace turns for context
@@ -1124,34 +1258,80 @@ workspaceRoutes.post("/:id/messages", async (c) => {
     );
   }
 
+  const userMessage: WorkspaceMessageItem = {
+    id: userMsgId,
+    workspaceId: wsId,
+    senderId: authUser.id,
+    senderHandle: authUser.handle,
+    role: "user",
+    content: parsed.data.content,
+    providerId: aiResult.provider.id,
+    modelId: aiResult.model,
+    usedByok: aiResult.usedByok,
+    tokensUsed: null,
+    createdAt: userMsgCreatedAt,
+  };
+
+  const assistantMessage: WorkspaceMessageItem = {
+    id: assistantMsgId,
+    workspaceId: wsId,
+    senderId: null,
+    senderHandle: null,
+    role: "assistant",
+    content: aiResult.content,
+    providerId: aiResult.provider.id,
+    modelId: aiResult.model,
+    usedByok: aiResult.usedByok,
+    tokensUsed: aiResult.tokensUsed,
+    createdAt: assistantCreatedAt,
+  };
+
+  if (proposedApprovals.length > 0 && c.env?.NOTIFICATION_QUEUE_DO) {
+    await scheduleBackground(
+      c,
+      "notify.gatekeeper.approval_requested",
+      Promise.all(
+        proposedApprovals.map((app) =>
+          dispatchNotification({
+            db,
+            env: c.env,
+            idempotencyKey: `gatekeeper.approval_requested:${app.id}`,
+            actorId: authUser.id,
+            ipHash,
+            payload: {
+              event: "gatekeeper.approval_requested",
+              title: `Gatekeeper 承認待ち: ${app.payload.title}`,
+              body: `ワークスペース「${access.workspace.title}」で書き込み提案 (${app.toolName}) が承認待ちになりました。`,
+              metadata: {
+                approvalId: app.id,
+                workspaceTitle: access.workspace.title,
+                toolName: app.toolName,
+              },
+            },
+          }),
+        ),
+      ),
+    );
+  }
+
+  if (access.workspace.scope === "shared" && c.env?.WORKSPACE_ROOM_DO) {
+    const stub = c.env.WORKSPACE_ROOM_DO.getByName(wsId);
+    await scheduleBackground(
+      c,
+      "ws.broadcast.message.chat",
+      stub.broadcastEvent({
+        type: "message.created",
+        workspaceId: wsId,
+        messages: [userMessage, assistantMessage],
+        proposedApprovals,
+      }),
+    );
+  }
+
   return c.json(
     {
-      userMessage: {
-        id: userMsgId,
-        workspaceId: wsId,
-        senderId: authUser.id,
-        senderHandle: authUser.handle,
-        role: "user" as const,
-        content: parsed.data.content,
-        providerId: aiResult.provider.id,
-        modelId: aiResult.model,
-        usedByok: aiResult.usedByok,
-        tokensUsed: null,
-        createdAt: userMsgCreatedAt,
-      },
-      assistantMessage: {
-        id: assistantMsgId,
-        workspaceId: wsId,
-        senderId: null,
-        senderHandle: null,
-        role: "assistant" as const,
-        content: aiResult.content,
-        providerId: aiResult.provider.id,
-        modelId: aiResult.model,
-        usedByok: aiResult.usedByok,
-        tokensUsed: aiResult.tokensUsed,
-        createdAt: assistantCreatedAt,
-      },
+      userMessage,
+      assistantMessage,
       knowledgeHits: knowledgeHits.map((h) => ({
         id: h.id,
         slug: h.slug,

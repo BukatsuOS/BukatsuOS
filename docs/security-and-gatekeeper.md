@@ -138,6 +138,10 @@ flowchart TD
   ```
 - 監査ログ（`audit_logs`）には `action = 'ai.dlp_blocked'` と検知カテゴリ種別（`pattern` / `registered_name`）のみ記録し、**入力された平文プロンプトや一致した実名そのものは監査ログにも記録しない**。
 
+#### 外部通知・拡張ディスパッチ時の送信前 DLP 強制（Fail-Closed）
+- AI プロンプトだけでなく、Discord Webhook 等の外部通知アダプタへ送信する直前（`src/notifications/dispatcher.ts` の `dispatchNotification`、および `POST /api/extensions/notifications/deliveries/:id/retry` の手動再送時）にも、必ず `runFailClosedDlpCheck`（D1 登録済み暗号化実名照合を含む）を実行する。
+- さらに `extensions/notify-discord.ts` 単体でも `scanTextForPii` による二重検査を行い、PII 検知時や `PII_MASTER_KEY` 未設定時は外部 `fetch` を一切行わずにブロックして `ai.dlp_blocked` 監査ログを記録する（一致実名や Webhook URL／トークンはログにも残さない）。
+
 ### 4.3 Layer 3: プロバイダ別データポリシー制御（Provider Data-Policy Gating）
 
 `src/gatekeeper/policy.ts` が、プロバイダの学習利用ポリシーとコンテキストの機密区分を照合する。
@@ -240,11 +244,14 @@ stateDiagram-v2
   - 招待トークンは SHA-256 ハッシュのみ D1（`invite_links.token_hash`）に保存する。
 - **パスワードハッシュ（`src/auth/password.ts`）**:
   - Workers Free の 10ms CPU 制限内で安全に動作する Web Crypto API ネイティブの `PBKDF2-HMAC-SHA256`（ランダム 16 バイトソルト、反復回数 100,000 回、保存形式 `pbkdf2_sha256$<iterations>$<salt_b64>$<derived_b64>`）を使用し、検証時は `timingSafeEqualStrings()` で定数時間比較する。
-- **WebAuthn Passkey**:
-  - チャレンジは KV（`webauthn:challenge:<id>`、TTL 300 秒）で単発管理し、公開鍵・署名カウンタ（`counter`）を `user_passkeys` テーブルへ保存する。
-- **セッション管理**:
-  - ランダム 32 バイトのセッショントークンを発行し、SHA-256 ハッシュをキーとして KV（`session:<tokenHash>`）へ保存する。
-  - Cookie 属性は `HttpOnly; Secure; SameSite=Lax; Path=/` を強制し、状態変更 API に対して Origin / CSRF 検証を行う。
+- **レート制限（`checkRateLimit` in `src/auth/session.ts`）**:
+  - ログイン（`auth_login`）、新規登録（`auth_register`）、招待プレビュー（`invite_preview`）の固定ウィンドウ・レート制限カウンタは `ClubStateDO` の SQLite（`rate_limits` テーブル）で管理し、**KV への書き込みを行わない（0 KV writes）**。期限切れバケットは判定時および `alarm()` で自動削除される。
+- **短命ワンタイムトークン（WebAuthn Passkey チャレンジ / OAuth `state`）**:
+  - チャレンジおよび OAuth `state` は `ClubStateDO` の SQLite（`ephemeral_tokens` テーブル、`kind = 'webauthn_challenge' | 'oauth_state'`、デフォルト TTL 300 秒）で管理する（**0 KV writes**）。
+  - 検証時は `consumeEphemeralToken` が `transactionSync` 内で `DELETE FROM ephemeral_tokens WHERE token_key = ? RETURNING ...` を実行し、**厳格な単発消費**（再利用や期限切れは `null` として拒否）を保証する。未使用のまま期限切れになったトークンは `alarm()` で自動削除される。Passkey の公開鍵・署名カウンタ（`counter`）は D1 の `user_passkeys` テーブルへ保存する。
+- **セッション管理（KV キャッシュ）**:
+  - ランダム 32 バイトのセッショントークンを発行し、SHA-256 ハッシュをキーとして KV（`session:<tokenHash>`）へ保存する（KV 書き込みはログイン・登録・ログアウト時のみの低頻度キャッシュ）。
+  - Cookie 属性は `HttpOnly; Secure; SameSite=Lax; Path=/` を強制し、状態変更 API に対して Origin / CSRF 検証を行う（WebSocket 接続 `GET /api/workspaces/:id/ws` に対しても `Origin` 一致検証を強制し CSWSH を防止）。
 
 ---
 
@@ -256,7 +263,7 @@ stateDiagram-v2
 - **個人情報系**: `pii.read`, `pii.write`, `pii.delete`, `pii.export`, `pii.grant_created`, `pii.grant_revoked`
 - **認証・権限系**: `auth.login`, `auth.login_failed`, `auth.logout`, `auth.passkey_registered`, `auth.invite_created`, `user.role_changed`, `user.grade_promoted`
 - **AI・Gatekeeper 系**: `ai.dlp_blocked`, `ai.policy_blocked`, `gatekeeper.proposed`, `gatekeeper.approved`, `gatekeeper.rejected`, `gatekeeper.executed`
-- **システム・拡張系**: `extension.toggled`, `github.sync_triggered`
+- **システム・拡張系**: `extension.toggled`, `extension.notification_retried`, `extension.notification_test`, `github.sync_triggered`
 
 ### 監査ログのプライバシー原則
 - `metadata_json` には操作対象 ID・カテゴリキー・理由コード等のメタデータのみ記録する。

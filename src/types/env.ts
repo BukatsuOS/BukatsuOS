@@ -10,4 +10,5 @@ export type AppEnv = Env & {
   OPENAI_COMPAT_API_KEY?: string;
   GEMINI_API_KEY?: string;
   GROQ_API_KEY?: string;
+  DISCORD_WEBHOOK_URL?: string;
 };

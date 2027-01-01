@@ -106,7 +106,7 @@ function isInviteActive(inv: {
 }
 
 authRoutes.post("/login", async (c) => {
-  if (!c.env?.KV || !c.env?.DB) {
+  if (!c.env?.KV || !c.env?.DB || !c.env?.CLUB_STATE_DO) {
     return c.json(
       { error: "サーバー設定が未完了です。", code: "BINDINGS_UNAVAILABLE" },
       503,
@@ -114,7 +114,13 @@ authRoutes.post("/login", async (c) => {
   }
 
   const ipHash = c.get("ipHash");
-  const rate = await checkRateLimit(c.env.KV, "auth_login", ipHash, 15, 300);
+  const rate = await checkRateLimit(
+    c.env.CLUB_STATE_DO,
+    "auth_login",
+    ipHash,
+    15,
+    300,
+  );
   if (!rate.allowed) {
     c.header("Retry-After", String(rate.retryAfterSeconds));
     return c.json(
@@ -415,7 +421,7 @@ authRoutes.delete(
 );
 
 authRoutes.get("/invites/:token/preview", async (c) => {
-  if (!c.env?.KV || !c.env?.DB) {
+  if (!c.env?.KV || !c.env?.DB || !c.env?.CLUB_STATE_DO) {
     return c.json(
       { error: "サーバー設定が未完了です。", code: "BINDINGS_UNAVAILABLE" },
       503,
@@ -423,7 +429,13 @@ authRoutes.get("/invites/:token/preview", async (c) => {
   }
 
   const ipHash = c.get("ipHash");
-  const rate = await checkRateLimit(c.env.KV, "invite_preview", ipHash, 30, 300);
+  const rate = await checkRateLimit(
+    c.env.CLUB_STATE_DO,
+    "invite_preview",
+    ipHash,
+    30,
+    300,
+  );
   if (!rate.allowed) {
     c.header("Retry-After", String(rate.retryAfterSeconds));
     return c.json(
@@ -484,7 +496,7 @@ authRoutes.get("/invites/:token/preview", async (c) => {
 });
 
 authRoutes.post("/register", async (c) => {
-  if (!c.env?.KV || !c.env?.DB) {
+  if (!c.env?.KV || !c.env?.DB || !c.env?.CLUB_STATE_DO) {
     return c.json(
       { error: "サーバー設定が未完了です。", code: "BINDINGS_UNAVAILABLE" },
       503,
@@ -492,7 +504,13 @@ authRoutes.post("/register", async (c) => {
   }
 
   const ipHash = c.get("ipHash");
-  const rate = await checkRateLimit(c.env.KV, "auth_register", ipHash, 10, 600);
+  const rate = await checkRateLimit(
+    c.env.CLUB_STATE_DO,
+    "auth_register",
+    ipHash,
+    10,
+    600,
+  );
   if (!rate.allowed) {
     c.header("Retry-After", String(rate.retryAfterSeconds));
     return c.json(
