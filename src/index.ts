@@ -3,11 +3,10 @@ import bukatsuConfig from "../bukatsu.config.js";
 import type { AppEnv } from "./types/env.js";
 import { GATEKEEPER_TOOL_CATALOG } from "./gatekeeper/tools.js";
 import { evaluateProviderDataPolicy } from "./gatekeeper/policy.js";
-import { scanTextForPii, toClientSafeDlpResult } from "./gatekeeper/dlp.js";
 import {
   DlpKeyUnavailableError,
-  loadRegisteredRealNamesForDlp,
-} from "./gatekeeper/name-guard.js";
+  runFailClosedDlpCheck,
+} from "./gatekeeper/dlp-service.js";
 import {
   attachRequestContext,
   csrfGuard,
@@ -18,6 +17,11 @@ import { writeAuditLog } from "./db/client.js";
 import { authRoutes } from "./routes/auth.js";
 import { directoryRoutes } from "./routes/directory.js";
 import { auditRoutes } from "./routes/audit.js";
+import { aiRoutes } from "./routes/ai.js";
+import { knowledgeRoutes } from "./routes/knowledge.js";
+import { outputsRoutes } from "./routes/outputs.js";
+import { workspaceRoutes } from "./routes/workspaces.js";
+import { gatekeeperRoutes } from "./routes/gatekeeper.js";
 import { z } from "zod";
 
 const app = new Hono<AppContextEnv>();
@@ -56,7 +60,7 @@ app.get("/api/health", (c) => {
   return c.json({
     ok: true,
     service: "bukatsu-os",
-    version: "0.2.0",
+    version: "0.3.0",
     club: {
       name: bukatsuConfig.club.name,
       shortName: bukatsuConfig.club.shortName,
@@ -85,29 +89,15 @@ app.get("/api/health", (c) => {
   });
 });
 
-// v0.2 Core API routes: Auth/Invites, Categorized PII Directory/Grants, Audit Logs
+// Core API routes (v0.2 + v0.3)
 app.route("/api/auth", authRoutes);
 app.route("/api/directory", directoryRoutes);
 app.route("/api/audit-logs", auditRoutes);
-
-/**
- * Returns non-sensitive AI provider metadata (never exposes API keys or secrets).
- */
-app.get("/api/ai/providers", (c) => {
-  const providers = bukatsuConfig.ai.providers.map((p) => ({
-    id: p.id,
-    label: p.label,
-    kind: p.kind,
-    model: p.model,
-    dataPolicy: p.dataPolicy,
-    enabled: p.enabled,
-  }));
-  return c.json({
-    defaultProviderId: bukatsuConfig.ai.defaultProviderId,
-    allowPersonalByok: bukatsuConfig.ai.allowPersonalByok,
-    providers,
-  });
-});
+app.route("/api/ai", aiRoutes);
+app.route("/api/knowledge", knowledgeRoutes);
+app.route("/api/outputs", outputsRoutes);
+app.route("/api/workspaces", workspaceRoutes);
+app.route("/api/gatekeeper", gatekeeperRoutes);
 
 const gatekeeperPreflightSchema = z.object({
   prompt: z.string().min(1).max(8000),
@@ -149,9 +139,9 @@ app.post("/api/gatekeeper/preflight", requireAuth, async (c) => {
   const authUser = c.get("authUser");
   const ipHash = c.get("ipHash");
 
-  let registeredRealNames: string[];
+  let dlpCheck;
   try {
-    registeredRealNames = await loadRegisteredRealNamesForDlp(db, c.env);
+    dlpCheck = await runFailClosedDlpCheck(db, c.env, [parsed.data.prompt]);
   } catch (err) {
     if (err instanceof DlpKeyUnavailableError) {
       return c.json(
@@ -165,8 +155,6 @@ app.post("/api/gatekeeper/preflight", requireAuth, async (c) => {
     }
     throw err;
   }
-  const rawDlp = scanTextForPii(parsed.data.prompt, { registeredRealNames });
-  const dlp = toClientSafeDlpResult(rawDlp);
 
   const policy = evaluateProviderDataPolicy({
     provider,
@@ -175,20 +163,13 @@ app.post("/api/gatekeeper/preflight", requireAuth, async (c) => {
     includesPrivateGithubData: parsed.data.includesPrivateGithubData,
   });
 
-  if (rawDlp.blocked) {
+  if (dlpCheck.raw.blocked) {
     await writeAuditLog(db, {
       actorId: authUser.id,
       action: "ai.dlp_blocked",
       targetType: "gatekeeper_preflight",
       metadata: {
-        // Record only category class — NEVER log raw prompt or matched member real name
-        detectionKinds: Array.from(
-          new Set(
-            rawDlp.findings.map((f) =>
-              f.code === "member_real_name" ? "registered_name" : "pattern",
-            ),
-          ),
-        ),
+        detectionKinds: dlpCheck.detectionKinds,
       },
       ipHash,
     });
@@ -206,11 +187,11 @@ app.post("/api/gatekeeper/preflight", requireAuth, async (c) => {
     });
   }
 
-  const allowed = !dlp.blocked && policy.allowed;
+  const allowed = !dlpCheck.clientSafe.blocked && policy.allowed;
   return c.json(
     {
       allowed,
-      dlp,
+      dlp: dlpCheck.clientSafe,
       policy,
       provider: {
         id: provider.id,

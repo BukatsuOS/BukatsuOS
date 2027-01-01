@@ -252,3 +252,304 @@ export interface GatekeeperPreflightResponse {
     dataPolicy: AiDataPolicy;
   };
 }
+
+// ---------------------------------------------------------------------------
+// v0.3: AI Quota & Personal BYOK Keys
+// ---------------------------------------------------------------------------
+export interface AiQuotaResponse {
+  utcDate: string;
+  userUsed: number;
+  userLimit: number;
+  userRemaining: number;
+  clubUsed: number;
+  clubLimit: number;
+  clubRemaining: number;
+  allowPersonalByok: boolean;
+}
+
+export interface UserByokKeySummary {
+  id: string;
+  providerId: string;
+  label: string | null;
+  /** Masked last 4 characters only (never the full key) */
+  last4: string;
+  updatedAt: string;
+}
+
+export interface ListByokKeysResponse {
+  keys: UserByokKeySummary[];
+}
+
+export interface UpsertByokKeyRequest {
+  apiKey: string;
+  label?: string | null;
+}
+
+export interface UpsertByokKeyResponse {
+  key: UserByokKeySummary;
+}
+
+// ---------------------------------------------------------------------------
+// v0.3: Club Knowledge Base (D1 FTS5)
+// ---------------------------------------------------------------------------
+export type KnowledgeStatus = "draft" | "published" | "archived";
+
+export interface KnowledgeDocSummary {
+  id: string;
+  slug: string;
+  title: string;
+  snippet: string;
+  tags: string[];
+  sensitivity: ContextSensitivity;
+  status: KnowledgeStatus;
+  authorId: string;
+  authorHandle: string | null;
+  updatedBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface KnowledgeDocDetail extends KnowledgeDocSummary {
+  bodyMd: string;
+  canEdit: boolean;
+}
+
+export interface ListKnowledgeResponse {
+  docs: KnowledgeDocSummary[];
+  total: number;
+  limit: number;
+  offset: number;
+  usedFts: boolean;
+}
+
+export interface GetKnowledgeResponse {
+  doc: KnowledgeDocDetail;
+}
+
+export interface CreateKnowledgeRequest {
+  slug?: string;
+  title: string;
+  bodyMd: string;
+  tags?: string[];
+  sensitivity?: ContextSensitivity;
+  status?: KnowledgeStatus;
+}
+
+export interface UpdateKnowledgeRequest {
+  title?: string;
+  bodyMd?: string;
+  tags?: string[];
+  sensitivity?: ContextSensitivity;
+  status?: KnowledgeStatus;
+}
+
+// ---------------------------------------------------------------------------
+// v0.3: Outputs
+// ---------------------------------------------------------------------------
+export type OutputType = "document" | "summary" | "report" | "checklist";
+export type OutputVisibility = "private" | "workspace" | "club" | "public_link";
+
+export interface OutputItem {
+  id: string;
+  workspaceId: string | null;
+  title: string;
+  contentMd: string;
+  outputType: OutputType;
+  visibility: OutputVisibility;
+  shareSlug: string | null;
+  createdBy: string;
+  createdByHandle: string | null;
+  canEdit: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ListOutputsResponse {
+  outputs: OutputItem[];
+}
+
+export interface GetOutputResponse {
+  output: OutputItem;
+}
+
+export interface CreateOutputRequest {
+  workspaceId?: string | null;
+  title: string;
+  contentMd: string;
+  outputType?: OutputType;
+  visibility?: OutputVisibility;
+}
+
+export interface UpdateOutputRequest {
+  title?: string;
+  contentMd?: string;
+  outputType?: OutputType;
+  visibility?: OutputVisibility;
+}
+
+// ---------------------------------------------------------------------------
+// v0.3: Gatekeeper Write-Tool Approvals
+// ---------------------------------------------------------------------------
+export type GatekeeperApprovalStatus =
+  | "pending"
+  | "approved"
+  | "rejected"
+  | "expired";
+
+export type GatekeeperApprovalToolName =
+  | "propose_output"
+  | "propose_knowledge_draft";
+
+export interface ProposeOutputPayload {
+  title: string;
+  contentMd: string;
+  outputType: OutputType;
+  visibility: "private" | "workspace" | "club";
+}
+
+export interface ProposeKnowledgeDraftPayload {
+  slug: string;
+  title: string;
+  bodyMd: string;
+  tags: string[];
+  sensitivity: ContextSensitivity;
+}
+
+export interface GatekeeperApprovalItem {
+  id: string;
+  workspaceId: string;
+  messageId: string | null;
+  requestedBy: string;
+  requestedByHandle: string | null;
+  toolName: GatekeeperApprovalToolName;
+  payload: ProposeOutputPayload | ProposeKnowledgeDraftPayload;
+  status: GatekeeperApprovalStatus;
+  reviewedBy: string | null;
+  reviewedByHandle: string | null;
+  reviewNote: string | null;
+  resultEntityId: string | null;
+  createdAt: string;
+  expiresAt: string;
+  reviewedAt: string | null;
+  canReview: boolean;
+}
+
+export interface ListApprovalsResponse {
+  approvals: GatekeeperApprovalItem[];
+}
+
+export interface ApprovalActionRequest {
+  reviewNote?: string;
+}
+
+export interface ApproveActionResponse {
+  approval: GatekeeperApprovalItem;
+  resultEntityId: string;
+  resultKind: "output" | "knowledge";
+}
+
+export interface RejectActionResponse {
+  approval: GatekeeperApprovalItem;
+}
+
+// ---------------------------------------------------------------------------
+// v0.3: Workspaces & Chat Messages
+// ---------------------------------------------------------------------------
+export type WorkspaceScope = "personal" | "shared";
+export type WorkspaceMemberRole = "owner" | "editor" | "viewer";
+
+export interface WorkspaceSummary {
+  id: string;
+  title: string;
+  scope: WorkspaceScope;
+  contextSensitivity: ContextSensitivity;
+  ownerId: string;
+  ownerHandle: string | null;
+  memberCount: number;
+  pendingApprovalCount: number;
+  myRole: WorkspaceMemberRole;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface WorkspaceMemberItem {
+  userId: string;
+  handle: string;
+  role: ClubRole;
+  memberRole: WorkspaceMemberRole;
+  joinedAt: string;
+}
+
+export interface WorkspaceMessageItem {
+  id: string;
+  workspaceId: string;
+  senderId: string | null;
+  senderHandle: string | null;
+  role: "user" | "assistant" | "tool" | "system";
+  content: string;
+  providerId: string | null;
+  modelId: string | null;
+  usedByok: boolean;
+  tokensUsed: number | null;
+  createdAt: string;
+}
+
+export interface ListWorkspacesResponse {
+  workspaces: WorkspaceSummary[];
+}
+
+export interface CreateWorkspaceRequest {
+  title: string;
+  scope?: WorkspaceScope;
+  contextSensitivity?: ContextSensitivity;
+  memberUserIds?: string[];
+}
+
+export interface UpdateWorkspaceRequest {
+  title?: string;
+  contextSensitivity?: ContextSensitivity;
+}
+
+export interface WorkspaceDetailResponse {
+  workspace: WorkspaceSummary;
+  members: WorkspaceMemberItem[];
+  messages: WorkspaceMessageItem[];
+  pendingApprovals: GatekeeperApprovalItem[];
+  polledAt: string;
+}
+
+export interface AddWorkspaceMemberRequest {
+  userId: string;
+  memberRole?: Exclude<WorkspaceMemberRole, "owner">;
+}
+
+export interface SendWorkspaceMessageRequest {
+  content: string;
+  mode?: "chat" | "no_agent";
+  providerId?: string;
+  useByok?: boolean;
+  useKnowledgeSearch?: boolean;
+  /** Optional explicit write-tool proposal hint for structured drafting */
+  proposeTool?: GatekeeperApprovalToolName | null;
+}
+
+export interface SendWorkspaceMessageResponse {
+  userMessage: WorkspaceMessageItem;
+  assistantMessage: WorkspaceMessageItem | null;
+  knowledgeHits: Array<{
+    id: string;
+    slug: string;
+    title: string;
+    sensitivity: ContextSensitivity;
+  }>;
+  proposedApprovals: GatekeeperApprovalItem[];
+  providerUsed: {
+    id: string;
+    label: string;
+    model: string;
+    dataPolicy: AiDataPolicy;
+    usedByok: boolean;
+    fallbackFrom: string | null;
+  } | null;
+  quota: AiQuotaResponse | null;
+}
