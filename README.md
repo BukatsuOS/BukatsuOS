@@ -1,5 +1,15 @@
 # BukatsuOS
 
+> [!CAUTION]
+> **BukatsuOS はまだ出来たての実験的プロジェクトです。安全性は保証できません。**
+> 現時点では認証・個人情報保護・AI 漏洩防止まわりを中心に、既知の危険性が多数残っています。**実際の部員の個人情報を扱う本番運用には使わないでください。**
+>
+> - **アーキテクチャを大幅に見直します。** アカウント・認証、個人情報の保管方法、データの取り扱いルール、機能の拡張方式などを根本から作り直す予定です。
+> - **今後、破壊的変更がいくつも入ります。** DB スキーマ・API・設定ファイル（`bukatsu.config.ts` など）に互換性のない変更が入り、既存のデータや設定は引き継げない可能性があります。
+> - 以下の README には、まだ実装されていない機能や、今後置き換える予定の仕組みの説明も含まれています。
+>
+> *English: BukatsuOS is brand-new and experimental. Its security is **not** guaranteed and it has many known risks, so do not use it with real member data. The architecture is being redesigned, and several breaking changes (DB schema, API, config) are coming. Parts of this README describe features that are not implemented yet or will be replaced.*
+
 **学校のパソコン部・コンピュータ部のための、完全無料・セルフホスト型 AI ワークスペース & 部活運営 OS**
 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
